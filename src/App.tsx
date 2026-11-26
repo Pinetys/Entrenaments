@@ -560,6 +560,8 @@ export default function App() {
   const lastSavedTimeStrRef = useRef<string | null>(null);
   const lastSavedDataJsonRef = useRef<string | null>(null);
   const lastLocalModificationTimestamp = useRef<number>(Date.now());
+  const lastLocalModifiedIsoRef = useRef<string | null>(null);
+  const lastCloudRefreshAtRef = useRef<number>(0);
   const isInitialMountRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -779,36 +781,33 @@ export default function App() {
       // Synchronously write to localStorage immediately to avoid data loss on fast reloads
       try {
         const nowIso = new Date().toISOString();
-        const cur = latestStateRef.current;
-        const normalized = {
-          drills: cur.drills && cur.drills.length > 0 ? cur.drills : drills,
+        lastLocalModifiedIsoRef.current = nowIso;
+        const normalized = buildNormalizedState({
           weeklyPlans: updated,
-          selectedTeam: selectedTeam,
-          selectedWeeklyPlanId: targetPlanId,
-          selectedSessionId: cur.selectedSessionId || selectedSessionId || 'dia1',
-          completions: cur.completions || completions,
-          favoriteDrillIds: cur.favoriteDrillIds || favoriteDrillIds,
-          coachProfile: cur.coachProfile || coachProfile,
-          players: cur.players || players,
-          sessionTemplates: cur.sessionTemplates || sessionTemplates,
-          baremosConfig: cur.baremosConfig || baremosConfig
-        };
+          selectedWeeklyPlanId: targetPlanId
+        });
         latestStateRef.current = normalized;
+        const normalizedJson = JSON.stringify(normalized);
+        // Set signature synchronously BEFORE saveToCloud so the auto-save useEffect skips a duplicate write
+        lastSavedDataJsonRef.current = normalizedJson;
+
         const stateWithTimestamp = { ...normalized, updatedAt: nowIso };
-        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(stateWithTimestamp));
+        const stateWithTimestampStr = JSON.stringify(stateWithTimestamp);
+        localStorage.setItem(LOCAL_STORAGE_KEY, stateWithTimestampStr);
         if (countTotalDrillsInWeeklyPlans(updated) > 0) {
-          localStorage.setItem('basket_planner_permanent_backup', JSON.stringify(stateWithTimestamp));
+          localStorage.setItem('basket_planner_permanent_backup', stateWithTimestampStr);
         }
 
-        // Immediately push updated weekly plans to cloud so sequential session updates sync to mobile without getting cancelled by debounce
+        // Immediately push updated weekly plans to cloud (only metadata/plans are sent unless drills changed)
         if (syncCode) {
           saveToCloud(syncCode, normalized).then(savedTime => {
             setLastSynced(new Date(savedTime));
             lastSavedTimeStrRef.current = savedTime;
-            lastSavedDataJsonRef.current = JSON.stringify(normalized);
             setSyncError(null);
           }).catch(err => {
             console.warn('[SessionSync] Cloud push after session update failed:', err);
+            lastSavedDataJsonRef.current = null; // Allow auto-save retry
+            setSyncError(err?.message || String(err));
           });
         }
       } catch (e) {}
@@ -878,6 +877,7 @@ export default function App() {
     lastLocalModificationTimestamp.current = Date.now();
     const newState = buildNormalizedState(overrideState);
     const nowIso = new Date().toISOString();
+    lastLocalModifiedIsoRef.current = nowIso;
     latestStateRef.current = newState;
     lastSavedTimeStrRef.current = nowIso;
     lastSavedDataJsonRef.current = JSON.stringify(newState);
@@ -899,6 +899,8 @@ export default function App() {
       setSyncError(null);
     }).catch(err => {
       console.warn('Instant cloud sync failed:', err);
+      lastSavedDataJsonRef.current = null;
+      setSyncError(err?.message || String(err));
     });
   };
 
@@ -1448,6 +1450,8 @@ export default function App() {
       return;
     }
 
+    lastCloudRefreshAtRef.current = Date.now();
+
     try {
       const cloudData = await loadFromCloud(codeToQuery);
       if (cloudData) {
@@ -1456,7 +1460,7 @@ export default function App() {
         }
 
         // Guard against older cloud data overwriting fresh local changes
-        const localUpdatedTime = (latestStateRef.current as any)?.updatedAt;
+        const localUpdatedTime = lastLocalModifiedIsoRef.current || (latestStateRef.current as any)?.updatedAt;
         if (localUpdatedTime && cloudData.updatedAt) {
           const cloudTime = new Date(cloudData.updatedAt).getTime();
           const localTime = new Date(localUpdatedTime).getTime();
@@ -1712,39 +1716,31 @@ export default function App() {
     }
   }, []);
 
-  // Multi-event automatic synchronization: triggers on window focus, mobile screen unlock (visibilitychange), and network recovery
+  // Event-driven synchronization on mobile screen unlock (visibilitychange) and network recovery (throttled to min 60s)
+  // Real-time changes are already pushed automatically by Firestore onSnapshot without periodic polling.
   useEffect(() => {
     if (!hasLoadedFromCloud) return;
 
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        refreshFromCloud();
-      }
+    const throttledRefresh = () => {
+      if (Date.now() - lastCloudRefreshAtRef.current < 60000) return;
+      refreshFromCloud();
     };
 
-    const handleFocus = () => {
-      refreshFromCloud();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        throttledRefresh();
+      }
     };
 
     const handleOnline = () => {
-      refreshFromCloud();
+      throttledRefresh();
     };
 
-    // Periodic safety sync poll every 12 seconds
-    const interval = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        refreshFromCloud();
-      }
-    }, 12000);
-
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('focus', handleFocus);
     window.addEventListener('online', handleOnline);
 
     return () => {
-      clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
     };
   }, [hasLoadedFromCloud, syncCode]);
@@ -1825,34 +1821,36 @@ export default function App() {
     // Skip saving on the very first mount before initial cloud hydration completes
     if (!hasLoadedFromCloud) return;
 
+    // If local state content hasn't changed relative to what was last saved or loaded from cloud, SKIP localStorage & cloud saving!
+    if (lastSavedDataJsonRef.current === currentStateDataJson) {
+      return;
+    }
+
     // Persist to localStorage immediately for instant client reload
     const nowIso = new Date().toISOString();
+    lastLocalModifiedIsoRef.current = nowIso;
     try {
       localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify({ ...currentState, updatedAt: nowIso }));
     } catch (e) {}
 
     if (!syncCode) return;
 
-    // If local state content hasn't changed relative to what was last saved or loaded from cloud, SKIP saving!
-    if (lastSavedDataJsonRef.current === currentStateDataJson) {
-      return;
-    }
-
     const timer = setTimeout(async () => {
       setIsSyncing(true);
       try {
+        lastSavedDataJsonRef.current = currentStateDataJson;
         const savedTimeStr = await saveToCloud(syncCode, currentState);
         setLastSynced(new Date(savedTimeStr));
         lastSavedTimeStrRef.current = savedTimeStr;
-        lastSavedDataJsonRef.current = currentStateDataJson;
         setSyncError(null);
       } catch (e: any) {
         console.warn('Auto-save to cloud failed:', e);
+        lastSavedDataJsonRef.current = null;
         setSyncError(e?.message || String(e));
       } finally {
         setIsSyncing(false);
       }
-    }, 600);
+    }, 1200);
 
     return () => clearTimeout(timer);
   }, [drills, weeklyPlans, selectedWeeklyPlanId, selectedSessionId, completions, favoriteDrillIds, coachProfile, players, sessionTemplates, baremosConfig, syncCode, hasLoadedFromCloud]);
@@ -2158,17 +2156,25 @@ export default function App() {
     triggerToast('✅ S’han restaurat totes les sessions i exercicis anteriors!');
   };
 
-  // Immediate save on opening sync modal to completely avoid race conditions
+  // Save on opening sync modal only when local changes have not been persisted yet
   const handleOpenSyncModal = () => {
     setInputSyncCode('');
     setShowSyncModal(true);
     if (syncCode && hasLoadedFromCloud) {
-      setIsSyncing(true);
       const stateToSave = buildNormalizedState();
+      const stateJson = JSON.stringify(stateToSave);
+      if (lastSavedDataJsonRef.current === stateJson) {
+        return;
+      }
+      setIsSyncing(true);
+      lastSavedDataJsonRef.current = stateJson;
       saveToCloud(syncCode, stateToSave).then((savedTimeStr) => {
         setLastSynced(new Date(savedTimeStr));
+        lastSavedTimeStrRef.current = savedTimeStr;
+        setSyncError(null);
       }).catch(e => {
         console.warn('Auto-save on opening sync modal failed:', e);
+        lastSavedDataJsonRef.current = null;
       }).finally(() => {
         setIsSyncing(false);
       });

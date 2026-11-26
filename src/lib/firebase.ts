@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getFirestore, doc, setDoc, getDoc, onSnapshot } from 'firebase/firestore';
+import { getFirestore, doc, setDoc, getDoc, getDocFromServer, onSnapshot } from 'firebase/firestore';
 import { MatchAnnotation } from '../types';
 
 const firebaseConfig = {
@@ -13,6 +13,17 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, "ai-studio-planificadordeba-e08a4fe8-1e14-4fe1-a1da-a05b4b2b9893");
+
+// One-time startup connection check (catches offline / misconfigured client early)
+(async function testConnection() {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error("[CloudSync] Firestore offline: please check Firebase configuration.");
+    }
+  }
+})();
 
 export interface CoachProfile {
   name: string;
@@ -39,6 +50,106 @@ export interface SyncData {
   players?: any[];
   sessionTemplates?: any[];
   baremosConfig?: any[];
+  chunkedDrills?: boolean;
+  drillsChunkCount?: number;
+  drillsHash?: string;
+}
+
+// Keep chunks comfortably below Firestore's 1 MiB (1,048,576 bytes) document limit
+const MAX_DRILL_CHUNK_BYTES = 380_000;
+
+// In-memory caches to avoid re-uploading or re-downloading unchanged drills on every session update
+const drillsMemoryCache = new Map<string, { hash: string; drills: any[] }>();
+const lastUploadedDrillsHashByCode = new Map<string, string>();
+const inFlightSaveByCode = new Map<string, Promise<string>>();
+
+function hashString(str: string): string {
+  let h1 = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h1 ^= str.charCodeAt(i);
+    h1 = Math.imul(h1, 0x01000193);
+  }
+  return `${str.length}:${(h1 >>> 0).toString(16)}`;
+}
+
+// Strip redundant top-level dia*/sess-* copies from weeklyPlans before storing in cloud
+// (sanitizeWeeklyPlan restores them in memory automatically on load, cutting weeklyPlans size in half)
+export function compactWeeklyPlansForCloud(plans: any[]): any[] {
+  if (!Array.isArray(plans)) return [];
+  return plans.map(plan => {
+    if (!plan || typeof plan !== 'object') return plan;
+    const compacted: Record<string, any> = {};
+    const sessionsObj: Record<string, any> = (plan.sessions && typeof plan.sessions === 'object')
+      ? { ...plan.sessions }
+      : {};
+
+    Object.entries(plan).forEach(([key, val]) => {
+      if ((key.startsWith('dia') || key.startsWith('sess-')) && val && typeof val === 'object') {
+        if (!sessionsObj[key]) {
+          sessionsObj[key] = val;
+        }
+        return; // omit duplicate top-level session copy
+      }
+      compacted[key] = val;
+    });
+
+    compacted.sessions = sessionsObj;
+    return compacted;
+  });
+}
+
+function splitDrillsIntoChunks(drills: any[]): any[][] {
+  if (!Array.isArray(drills) || drills.length === 0) return [];
+  const chunks: any[][] = [];
+  let currentChunk: any[] = [];
+  let currentBytes = 2; // "[]"
+
+  for (const drill of drills) {
+    const serialized = JSON.stringify(drill);
+    const itemBytes = serialized.length + 1;
+    if (currentChunk.length > 0 && currentBytes + itemBytes > MAX_DRILL_CHUNK_BYTES) {
+      chunks.push(currentChunk);
+      currentChunk = [drill];
+      currentBytes = 2 + itemBytes;
+    } else {
+      currentChunk.push(drill);
+      currentBytes += itemBytes;
+    }
+  }
+  if (currentChunk.length > 0) {
+    chunks.push(currentChunk);
+  }
+  return chunks;
+}
+
+async function fetchDrillChunksFromFirestore(cleanCode: string, chunkCount: number, expectedHash?: string): Promise<any[] | null> {
+  if (expectedHash) {
+    const cached = drillsMemoryCache.get(cleanCode);
+    if (cached && cached.hash === expectedHash) {
+      return cached.drills;
+    }
+  }
+  if (chunkCount <= 0) return [];
+
+  const chunkRefs = Array.from({ length: chunkCount }, (_, i) =>
+    doc(db, 'syncs', `${cleanCode}__DRILLS_${i}`)
+  );
+  const snapshots = await Promise.all(chunkRefs.map(ref => getDoc(ref)));
+  const assembled: any[] = [];
+  for (const snap of snapshots) {
+    if (!snap.exists()) {
+      return null; // Incomplete chunk set
+    }
+    const chunkData = snap.data();
+    if (Array.isArray(chunkData?.drills)) {
+      assembled.push(...chunkData.drills);
+    }
+  }
+
+  const computedHash = expectedHash || hashString(JSON.stringify(assembled));
+  drillsMemoryCache.set(cleanCode, { hash: computedHash, drills: assembled });
+  lastUploadedDrillsHashByCode.set(cleanCode, computedHash);
+  return assembled;
 }
 
 // Function to generate a random 6-character alphanumeric code
@@ -51,45 +162,127 @@ export function generateSyncCode(): string {
   return code;
 }
 
-// Save application state to Firestore and return the exact timestamp string
+// Save application state to Firestore using chunked drills + compacted plans
 export async function saveToCloud(syncCode: string, data: Omit<SyncData, 'updatedAt' | 'syncCode'>): Promise<string> {
   const cleanCode = (syncCode || DEFAULT_SYNC_CODE).trim().toUpperCase();
-  const updatedAt = new Date().toISOString();
-  // Deep clone and clean all undefined properties so Firestore never rejects the payload
-  const cleanData = JSON.parse(JSON.stringify({
-    ...data,
-    syncCode: cleanCode,
-    updatedAt
-  }));
 
-  // 1. Save to Firestore
-  const firestorePromise = (async () => {
-    try {
-      const docRef = doc(db, 'syncs', cleanCode);
-      await setDoc(docRef, cleanData);
-    } catch (err) {
-      console.warn('[CloudSync] Firestore setDoc error:', err);
+  // Wait briefly if another save for the same syncCode is currently in flight so writes stay ordered
+  const previousSave = inFlightSaveByCode.get(cleanCode);
+  const runSave = async (): Promise<string> => {
+    if (previousSave) {
+      try { await previousSave; } catch {}
     }
-  })();
 
-  // 2. Save to server API cache backup
-  const serverPromise = (async () => {
-    try {
-      await fetch('/api/sync-state', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ syncCode: cleanCode, data: cleanData })
-      });
-    } catch (e) {
-      console.warn('[CloudSync] Server backup sync error:', e);
+    const updatedAt = new Date().toISOString();
+    const cleanDrills = JSON.parse(JSON.stringify(data.drills || []));
+    const drillsJson = JSON.stringify(cleanDrills);
+    const drillsHash = hashString(drillsJson);
+    const drillChunks = splitDrillsIntoChunks(cleanDrills);
+
+    const compactedPlans = compactWeeklyPlansForCloud(data.weeklyPlans || []);
+    const mainFirestorePayload = JSON.parse(JSON.stringify({
+      ...data,
+      drills: [], // Stored separately in chunk docs so routine session saves stay ~10-20 KB
+      weeklyPlans: compactedPlans,
+      chunkedDrills: true,
+      drillsChunkCount: drillChunks.length,
+      drillsHash,
+      syncCode: cleanCode,
+      updatedAt
+    }));
+
+    // 1. Save to Firestore (only upload drill chunks if drills actually changed!)
+    let firestoreError: any = null;
+    const firestorePromise = (async () => {
+      try {
+        const drillsAlreadySynced = lastUploadedDrillsHashByCode.get(cleanCode) === drillsHash;
+        if (!drillsAlreadySynced && drillChunks.length > 0) {
+          await Promise.all(
+            drillChunks.map((chunkDrills, idx) =>
+              setDoc(doc(db, 'syncs', `${cleanCode}__DRILLS_${idx}`), {
+                syncCode: cleanCode,
+                chunkIndex: idx,
+                drillsHash,
+                drills: chunkDrills,
+                updatedAt
+              })
+            )
+          );
+          lastUploadedDrillsHashByCode.set(cleanCode, drillsHash);
+        }
+        drillsMemoryCache.set(cleanCode, { hash: drillsHash, drills: cleanDrills });
+
+        const docRef = doc(db, 'syncs', cleanCode);
+        await setDoc(docRef, mainFirestorePayload);
+      } catch (err: any) {
+        firestoreError = err;
+        console.warn('[CloudSync] Firestore setDoc error:', err);
+      }
+    })();
+
+    // 2. Save compact backup to server API cache (if running with local Node backend)
+    const serverPromise = (async () => {
+      try {
+        const fullCompactData = JSON.parse(JSON.stringify({
+          ...data,
+          drills: cleanDrills,
+          weeklyPlans: compactedPlans,
+          syncCode: cleanCode,
+          updatedAt
+        }));
+        const resp = await fetch('/api/sync-state', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ syncCode: cleanCode, data: fullCompactData })
+        });
+        return resp.ok;
+      } catch {
+        return false;
+      }
+    })();
+
+    const [, serverOk] = await Promise.all([firestorePromise, serverPromise]);
+
+    // If Firestore failed (e.g. quota exceeded or size limit) and no server backup succeeded, surface error
+    if (firestoreError && !serverOk) {
+      const msg = firestoreError?.message || String(firestoreError);
+      if (msg.toLowerCase().includes('quota') || firestoreError?.code === 'resource-exhausted') {
+        throw new Error('Quota de Firestore excedida temporalment.');
+      }
+      throw firestoreError;
     }
-  })();
 
-  await Promise.allSettled([firestorePromise, serverPromise]);
-  return updatedAt;
+    return updatedAt;
+  };
+
+  const promise = runSave().finally(() => {
+    if (inFlightSaveByCode.get(cleanCode) === promise) {
+      inFlightSaveByCode.delete(cleanCode);
+    }
+  });
+  inFlightSaveByCode.set(cleanCode, promise);
+  return promise;
 }
 
-// Retrieve application state from Firestore or backend fallback
+// Reassemble SyncData whether stored in chunked or legacy single-document format
+async function hydrateSyncDocFromFirestore(cleanCode: string, raw: SyncData): Promise<SyncData> {
+  if (raw.chunkedDrills && typeof raw.drillsChunkCount === 'number') {
+    const chunkedDrills = await fetchDrillChunksFromFirestore(cleanCode, raw.drillsChunkCount, raw.drillsHash);
+    if (chunkedDrills !== null) {
+      return {
+        ...raw,
+        drills: chunkedDrills
+      };
+    }
+  }
+  if (Array.isArray(raw.drills) && raw.drills.length > 0) {
+    const hash = hashString(JSON.stringify(raw.drills));
+    drillsMemoryCache.set(cleanCode, { hash, drills: raw.drills });
+  }
+  return raw;
+}
+
+// Retrieve application state from Firestore or backend fallback (without redundant re-POSTing)
 export async function loadFromCloud(syncCode: string): Promise<SyncData | null> {
   const cleanCode = (syncCode || DEFAULT_SYNC_CODE).trim().toUpperCase();
   
@@ -98,14 +291,8 @@ export async function loadFromCloud(syncCode: string): Promise<SyncData | null> 
     const docRef = doc(db, 'syncs', cleanCode);
     const snap = await getDoc(docRef);
     if (snap.exists()) {
-      const data = snap.data() as SyncData;
-      // Also cache to server in background
-      fetch('/api/sync-state', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ syncCode: cleanCode, data })
-      }).catch(() => {});
-      return data;
+      const raw = snap.data() as SyncData;
+      return await hydrateSyncDocFromFirestore(cleanCode, raw);
     }
   } catch (err) {
     console.warn("[CloudSync] Firestore getDoc error, checking server backup API:", err);
@@ -127,13 +314,20 @@ export async function loadFromCloud(syncCode: string): Promise<SyncData | null> 
   return null;
 }
 
-// Subscribe to real-time changes of the sync document
+// Subscribe to real-time changes of the sync document (reuses cached drills when drillsHash is unchanged)
 export function subscribeToCloud(syncCode: string, callback: (data: SyncData | null) => void) {
   const cleanCode = (syncCode || DEFAULT_SYNC_CODE).trim().toUpperCase();
   const docRef = doc(db, 'syncs', cleanCode);
-  return onSnapshot(docRef, (snap) => {
+  return onSnapshot(docRef, async (snap) => {
     if (snap.exists()) {
-      callback(snap.data() as SyncData);
+      const raw = snap.data() as SyncData;
+      try {
+        const hydrated = await hydrateSyncDocFromFirestore(cleanCode, raw);
+        callback(hydrated);
+      } catch (err) {
+        console.warn('[CloudSync] Failed to hydrate chunked drills in snapshot:', err);
+        callback(raw);
+      }
     } else {
       callback(null);
     }

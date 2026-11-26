@@ -164,7 +164,7 @@ const persistSyncCache = () => {
   try {
     const obj: Record<string, any> = {};
     syncStateCache.forEach((v, k) => { obj[k] = v; });
-    fs.writeFileSync(SYNC_CACHE_FILE, JSON.stringify(obj, null, 2), "utf-8");
+    fs.writeFileSync(SYNC_CACHE_FILE, JSON.stringify(obj), "utf-8");
   } catch (e) {
     console.warn("[SyncState] Could not save sync cache file:", e);
   }
