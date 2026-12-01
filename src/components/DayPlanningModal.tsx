@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   X, 
   Calendar, 
@@ -60,9 +60,13 @@ export const DayPlanningModal: React.FC<DayPlanningModalProps> = ({
   triggerToast
 }) => {
   // Find existing session on this date
-  const sessionList: TrainingSession[] = Object.values(sessions) as TrainingSession[];
-  const scheduledSession = sessionList.find(
-    s => s?.scheduledTime && s.scheduledTime.startsWith(dateStr)
+  const sessionList = useMemo<TrainingSession[]>(
+    () => (Object.values(sessions) as TrainingSession[]).filter(Boolean),
+    [sessions]
+  );
+  const scheduledSession = useMemo(
+    () => sessionList.find(s => s?.scheduledTime && s.scheduledTime.startsWith(dateStr)),
+    [sessionList, dateStr]
   );
 
   const dateObj = new Date(dateStr + 'T12:00:00');
@@ -112,25 +116,37 @@ export const DayPlanningModal: React.FC<DayPlanningModalProps> = ({
   const [assignSessionId, setAssignSessionId] = useState<string>('');
   const [assignTime, setAssignTime] = useState<string>(defaultTime);
 
-  // Sync state whenever dateStr or scheduledSession changes
+  const initializedContextRef = useRef<string>('');
+
+  // Sync form defaults only when opening a new date or when the scheduled session on that date actually changes
   useEffect(() => {
+    if (!isOpen) {
+      initializedContextRef.current = '';
+      return;
+    }
+    const contextKey = `${dateStr}::${scheduledSession?.id || 'none'}`;
     if (scheduledSession) {
       const parts = scheduledSession.scheduledTime?.split('T');
       setSessionTime(parts && parts[1] ? parts[1].slice(0, 5) : defaultTime);
       setSessionTitle(scheduledSession.name || '');
-    } else {
+      if (initializedContextRef.current !== contextKey) {
+        setIsEditingTitle(false);
+        initializedContextRef.current = contextKey;
+      }
+    } else if (initializedContextRef.current !== contextKey) {
+      initializedContextRef.current = contextKey;
       setSessionTime(defaultTime);
       const dateLabel = formatDateToCa(dateStr);
       setNewTitle(`Sessió ${nextNum}: ${dateLabel}`);
       setNewTime(defaultTime);
-      
+
       // Default assign selection to first unassigned session or dia1
       const unassigned = sessionList.find(s => !s.scheduledTime);
       setAssignSessionId(unassigned ? unassigned.id : (selectedSessionId || 'dia1'));
       setAssignTime(defaultTime);
+      setIsEditingTitle(false);
     }
-    setIsEditingTitle(false);
-  }, [dateStr, scheduledSession, nextNum, defaultTime, selectedSessionId, sessionList]);
+  }, [isOpen, dateStr, scheduledSession?.id, scheduledSession?.scheduledTime, scheduledSession?.name, defaultTime, nextNum, selectedSessionId, sessionList]);
 
   if (!isOpen) return null;
 

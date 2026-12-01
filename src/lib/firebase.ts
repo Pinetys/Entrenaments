@@ -62,6 +62,21 @@ const MAX_DRILL_CHUNK_BYTES = 380_000;
 const drillsMemoryCache = new Map<string, { hash: string; drills: any[] }>();
 const lastUploadedDrillsHashByCode = new Map<string, string>();
 const inFlightSaveByCode = new Map<string, Promise<string>>();
+const recentLocalWritesByCode = new Map<string, Set<string>>();
+
+function registerLocalWriteTimestamp(cleanCode: string, updatedAt: string) {
+  let set = recentLocalWritesByCode.get(cleanCode);
+  if (!set) {
+    set = new Set<string>();
+    recentLocalWritesByCode.set(cleanCode, set);
+  }
+  set.add(updatedAt);
+  // Keep bounded memory
+  if (set.size > 30) {
+    const first = set.values().next().value;
+    if (first) set.delete(first);
+  }
+}
 
 function hashString(str: string): string {
   let h1 = 0x811c9dc5;
@@ -174,6 +189,8 @@ export async function saveToCloud(syncCode: string, data: Omit<SyncData, 'update
     }
 
     const updatedAt = new Date().toISOString();
+    registerLocalWriteTimestamp(cleanCode, updatedAt);
+
     const cleanDrills = JSON.parse(JSON.stringify(data.drills || []));
     const drillsJson = JSON.stringify(cleanDrills);
     const drillsHash = hashString(drillsJson);
@@ -318,13 +335,29 @@ export async function loadFromCloud(syncCode: string): Promise<SyncData | null> 
 export function subscribeToCloud(syncCode: string, callback: (data: SyncData | null) => void) {
   const cleanCode = (syncCode || DEFAULT_SYNC_CODE).trim().toUpperCase();
   const docRef = doc(db, 'syncs', cleanCode);
+  let latestSnapshotSeq = 0;
+
   return onSnapshot(docRef, async (snap) => {
+    // Ignore local optimistic pending writes triggered by our own setDoc
+    if (snap.metadata.hasPendingWrites) {
+      return;
+    }
+
+    const seq = ++latestSnapshotSeq;
+
     if (snap.exists()) {
       const raw = snap.data() as SyncData;
+      // Ignore our own writes echoed back from server
+      if (raw?.updatedAt && recentLocalWritesByCode.get(cleanCode)?.has(raw.updatedAt)) {
+        return;
+      }
+
       try {
         const hydrated = await hydrateSyncDocFromFirestore(cleanCode, raw);
+        if (seq !== latestSnapshotSeq) return; // Discard stale snapshot resolved out of order
         callback(hydrated);
       } catch (err) {
+        if (seq !== latestSnapshotSeq) return;
         console.warn('[CloudSync] Failed to hydrate chunked drills in snapshot:', err);
         callback(raw);
       }

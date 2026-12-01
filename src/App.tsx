@@ -345,6 +345,8 @@ export function sanitizePlanSession(sessId: string, sess?: Partial<TrainingSessi
   // Preserve user drills: If the session has a drills array (even empty or custom), do NOT overwrite with fallback!
   const drills = Array.isArray(sess?.drills) ? sess.drills : fallback.drills;
 
+  const hasExplicitScheduledProp = Boolean(sess && Object.prototype.hasOwnProperty.call(sess, 'scheduledTime'));
+
   return {
     id: sessId,
     name: rawName,
@@ -354,7 +356,7 @@ export function sanitizePlanSession(sessId: string, sess?: Partial<TrainingSessi
       ? drills.reduce((acc, d) => acc + (d.duration || 10), 0)
       : (sess?.totalDuration ?? fallback.totalDuration ?? 0),
     drills: drills,
-    scheduledTime: sess?.scheduledTime || fallback.scheduledTime
+    scheduledTime: hasExplicitScheduledProp ? sess?.scheduledTime : fallback.scheduledTime
   };
 }
 
@@ -429,7 +431,7 @@ export function ensureJuniorWednesdayTrainings(plans: WeeklyPlan[]): WeeklyPlan[
         val && typeof val === 'object' && val.scheduledTime && typeof val.scheduledTime === 'string' && val.scheduledTime.startsWith(date)
       );
 
-      if (!existingInTop && !existingInSessions && session) {
+      if (!updatedPlan[id] && !sessionsObj[id] && !existingInTop && !existingInSessions && session) {
         updatedPlan[id] = session;
         sessionsObj[id] = session;
       }
@@ -562,6 +564,7 @@ export default function App() {
   const lastLocalModificationTimestamp = useRef<number>(Date.now());
   const lastLocalModifiedIsoRef = useRef<string | null>(null);
   const lastCloudRefreshAtRef = useRef<number>(0);
+  const userSelectedSessionRef = useRef<boolean>(false);
   const isInitialMountRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -1514,9 +1517,8 @@ export default function App() {
           });
         }
 
-        if (cloudData.selectedTeam) setSelectedTeam(cloudData.selectedTeam);
-        if (cloudData.selectedWeeklyPlanId) setSelectedWeeklyPlanId(cloudData.selectedWeeklyPlanId);
-        if (cloudData.selectedSessionId) setSelectedSessionId(cloudData.selectedSessionId);
+        // Keep current user navigation state (selectedTeam / selectedWeeklyPlanId / selectedSessionId)
+        // intact during background refresh so active planning never jumps to another session.
         if (cloudData.completions) setCompletions(cloudData.completions);
         if (cloudData.favoriteDrillIds) setFavoriteDrillIds(cloudData.favoriteDrillIds);
         if (cloudData.coachProfile) setCoachProfile(cloudData.coachProfile);
@@ -1541,9 +1543,9 @@ export default function App() {
         const normState = buildNormalizedState({
           drills: mergedDrills,
           weeklyPlans: effectivePlans,
-          selectedTeam: cloudData.selectedTeam || latestStateRef.current.selectedTeam,
-          selectedWeeklyPlanId: cloudData.selectedWeeklyPlanId,
-          selectedSessionId: cloudData.selectedSessionId,
+          selectedTeam: latestStateRef.current.selectedTeam,
+          selectedWeeklyPlanId: latestStateRef.current.selectedWeeklyPlanId,
+          selectedSessionId: latestStateRef.current.selectedSessionId,
           completions: cloudData.completions,
           favoriteDrillIds: cloudData.favoriteDrillIds,
           coachProfile: cloudData.coachProfile,
@@ -1625,8 +1627,31 @@ export default function App() {
               setWeeklyPlans(cloudData.weeklyPlans.map(sanitizeWeeklyPlan));
             }
 
-            if (cloudData.selectedWeeklyPlanId) setSelectedWeeklyPlanId(cloudData.selectedWeeklyPlanId);
-            if (cloudData.selectedSessionId) setSelectedSessionId(cloudData.selectedSessionId);
+            if (cloudData.selectedWeeklyPlanId && !userSelectedSessionRef.current) {
+              setSelectedWeeklyPlanId(cloudData.selectedWeeklyPlanId);
+            }
+
+            const effectivePlans = (cloudDrillCount === 0 && localDrillCount > 0)
+              ? latestStateRef.current.weeklyPlans
+              : (cloudData.weeklyPlans && cloudData.weeklyPlans.length > 0 ? cloudData.weeklyPlans.map(sanitizeWeeklyPlan) : latestStateRef.current.weeklyPlans);
+
+            // Preserve URL ?session= or any session the user already clicked while cloud was loading;
+            // otherwise select today's or closest upcoming session cleanly without jumping to stale cloud session IDs.
+            let startupSessionId = latestStateRef.current.selectedSessionId || 'dia1';
+            if (!urlSession && !userSelectedSessionRef.current) {
+              const targetPlan = effectivePlans.find(p => p.id === (cloudData.selectedWeeklyPlanId || latestStateRef.current.selectedWeeklyPlanId)) || effectivePlans[0];
+              const sessDict: Record<string, TrainingSession> = { ...(targetPlan?.sessions || {}) };
+              if (targetPlan) {
+                Object.entries(targetPlan).forEach(([k, v]) => {
+                  if ((k.startsWith('dia') || k.startsWith('sess-')) && v && typeof v === 'object') {
+                    sessDict[k] = v as TrainingSession;
+                  }
+                });
+              }
+              startupSessionId = findSessionForTodayOrClosest(sessDict);
+              setSelectedSessionId(startupSessionId);
+            }
+
             if (cloudData.completions) setCompletions(cloudData.completions);
             if (cloudData.favoriteDrillIds) setFavoriteDrillIds(cloudData.favoriteDrillIds);
             if (cloudData.coachProfile) setCoachProfile(cloudData.coachProfile);
@@ -1646,15 +1671,11 @@ export default function App() {
               lastSavedTimeStrRef.current = null;
             }
 
-            const effectivePlans = (cloudDrillCount === 0 && localDrillCount > 0)
-              ? latestStateRef.current.weeklyPlans
-              : (cloudData.weeklyPlans && cloudData.weeklyPlans.length > 0 ? cloudData.weeklyPlans.map(sanitizeWeeklyPlan) : latestStateRef.current.weeklyPlans);
-
             const normState = buildNormalizedState({
               drills: mergedDrills,
               weeklyPlans: effectivePlans,
               selectedWeeklyPlanId: cloudData.selectedWeeklyPlanId,
-              selectedSessionId: cloudData.selectedSessionId,
+              selectedSessionId: startupSessionId,
               completions: cloudData.completions,
               favoriteDrillIds: cloudData.favoriteDrillIds,
               coachProfile: cloudData.coachProfile,
@@ -1853,7 +1874,7 @@ export default function App() {
     }, 1200);
 
     return () => clearTimeout(timer);
-  }, [drills, weeklyPlans, selectedWeeklyPlanId, selectedSessionId, completions, favoriteDrillIds, coachProfile, players, sessionTemplates, baremosConfig, syncCode, hasLoadedFromCloud]);
+  }, [drills, weeklyPlans, selectedWeeklyPlanId, completions, favoriteDrillIds, coachProfile, players, sessionTemplates, baremosConfig, syncCode, hasLoadedFromCloud]);
 
   const handleForceSaveSession = async () => {
     setIsSyncing(true);
@@ -1898,12 +1919,25 @@ export default function App() {
         return;
       }
 
+      // Guard against local optimistic/in-flight edits being overwritten by an earlier cloud snapshot
+      if (Date.now() - lastLocalModificationTimestamp.current < 5000) {
+        return;
+      }
+
+      if (lastLocalModifiedIsoRef.current && cloudData.updatedAt) {
+        const cloudTime = new Date(cloudData.updatedAt).getTime();
+        const localTime = new Date(lastLocalModifiedIsoRef.current).getTime();
+        if (!isNaN(cloudTime) && !isNaN(localTime) && cloudTime <= localTime) {
+          return;
+        }
+      }
+
       const mergedDrills = filterUserOnlyDrills([
         ...(cloudData.drills || []),
         ...latestStateRef.current.drills
       ]);
 
-      if (mergedDrills.length > 0) {
+      if (mergedDrills.length > 0 && JSON.stringify(mergedDrills) !== JSON.stringify(latestStateRef.current.drills)) {
         setDrills(mergedDrills);
       }
 
@@ -1915,15 +1949,13 @@ export default function App() {
         console.log('[Realtime] Preserving local populated sessions from being wiped by empty cloud snapshot.');
         saveToCloud(syncCode, buildNormalizedState({ drills: mergedDrills })).catch(console.warn);
       } else if (cloudData.weeklyPlans && cloudData.weeklyPlans.length > 0) {
-        setWeeklyPlans(cloudData.weeklyPlans.map(sanitizeWeeklyPlan));
+        const sanitizedPlans = cloudData.weeklyPlans.map(sanitizeWeeklyPlan);
+        if (JSON.stringify(sanitizedPlans) !== JSON.stringify(latestStateRef.current.weeklyPlans)) {
+          setWeeklyPlans(sanitizedPlans);
+        }
       }
 
-      if (cloudData.selectedWeeklyPlanId) {
-        setSelectedWeeklyPlanId(cloudData.selectedWeeklyPlanId);
-      }
-      if (cloudData.selectedSessionId) {
-        setSelectedSessionId(cloudData.selectedSessionId);
-      }
+      // Do NOT override selectedWeeklyPlanId or selectedSessionId from background snapshots while the user is actively planning
       if (cloudData.completions) {
         setCompletions(cloudData.completions);
       }
@@ -1959,8 +1991,8 @@ export default function App() {
       const appliedState = buildNormalizedState({
         drills: mergedDrills,
         weeklyPlans: effectivePlans,
-        selectedWeeklyPlanId: cloudData.selectedWeeklyPlanId,
-        selectedSessionId: cloudData.selectedSessionId,
+        selectedWeeklyPlanId: latestStateRef.current.selectedWeeklyPlanId,
+        selectedSessionId: latestStateRef.current.selectedSessionId,
         completions: cloudData.completions,
         favoriteDrillIds: cloudData.favoriteDrillIds,
         coachProfile: cloudData.coachProfile,
@@ -2598,29 +2630,35 @@ export default function App() {
       const updated = prevPlans.map(plan => {
         if (plan.id === activePlan.id || plan.id === selectedWeeklyPlanId) {
           const nextPlan: any = { ...plan };
-          if (nextPlan.sessions) {
-            const nextDict = { ...nextPlan.sessions };
-            delete nextDict[sessionId];
-            nextPlan.sessions = nextDict;
-          }
-          delete nextPlan[sessionId];
-          // If dia1..dia10, clear scheduledTime and drills
-          if (sessionId.startsWith('dia') && parseInt(sessionId.replace('dia', ''), 10) <= 10) {
-            nextPlan[sessionId] = {
-              ...(nextPlan[sessionId] || {}),
+          const nextDict: Record<string, any> = { ...(nextPlan.sessions || {}) };
+          const baseNum = sessionId.startsWith('dia') ? parseInt(sessionId.replace('dia', ''), 10) : NaN;
+          if (!isNaN(baseNum) && baseNum <= 15) {
+            const clearedStub: TrainingSession = {
+              id: sessionId,
+              name: (nextDict[sessionId]?.name || nextPlan[sessionId]?.name || `Sessió ${baseNum}`),
+              dayOfWeek: (nextDict[sessionId]?.dayOfWeek || nextPlan[sessionId]?.dayOfWeek || 'Entrenament'),
               scheduledTime: undefined,
               drills: [],
-              totalDuration: 0
+              totalDuration: 0,
+              team: nextPlan.team || selectedTeam
             };
+            nextDict[sessionId] = clearedStub;
+            nextPlan[sessionId] = clearedStub;
+          } else {
+            delete nextDict[sessionId];
+            delete nextPlan[sessionId];
           }
+          nextPlan.sessions = nextDict;
           return nextPlan;
         }
         return plan;
       });
+      lastLocalModificationTimestamp.current = Date.now();
       return updated;
     });
 
     if (selectedSessionId === sessionId) {
+      userSelectedSessionRef.current = true;
       setSelectedSessionId('dia1');
     }
     triggerToast('🗑️ Sessió eliminada de la planificació.');
@@ -2676,6 +2714,7 @@ export default function App() {
       ...prev,
       [newId]: newSession
     }));
+    userSelectedSessionRef.current = true;
     setSelectedSessionId(newId);
     triggerToast(`🏀 Sessió S${nextNum} creada pel ${dateLabel}!`);
     return newSession;
@@ -3364,7 +3403,10 @@ export default function App() {
                         <button
                           key={itemSession.id}
                           id={`btn-session-select-${itemSession.id}`}
-                          onClick={() => setSelectedSessionId(itemSession.id)}
+                          onClick={() => {
+                            userSelectedSessionRef.current = true;
+                            setSelectedSessionId(itemSession.id);
+                          }}
                           className={`px-2.5 py-1 rounded text-xs font-bold transition-all leading-tight shrink-0 text-center cursor-pointer ${
                             isSelected
                               ? 'bg-orange-500 text-white shadow-xs font-black ring-1 ring-orange-600'
@@ -3412,6 +3454,7 @@ export default function App() {
                         ...prev,
                         [newId]: newSess
                       }));
+                      userSelectedSessionRef.current = true;
                       setSelectedSessionId(newId);
                       triggerToast(`➕ Nova Sessió S${nextNum} afegida!`);
                     }}
@@ -3937,7 +3980,10 @@ export default function App() {
               onPreviewDrill={setPreviewDrill}
               isSharedMobile={isSharedMobile}
               onUpdateSession={handleUpdateSession}
-              onSelectSessionId={setSelectedSessionId}
+              onSelectSessionId={(sessId) => {
+                userSelectedSessionRef.current = true;
+                setSelectedSessionId(sessId);
+              }}
               onAddDrill={handleAddDrillToDatabase}
               completions={completions}
               onToggleCompleteSession={(sessId) => handleToggleCompleteSession(activePlan?.id || 'plan-default', sessId)}
@@ -4286,6 +4332,7 @@ export default function App() {
           sessionTemplates={sessionTemplates}
           drills={drills}
           onSelectSession={(sessId) => {
+            userSelectedSessionRef.current = true;
             setSelectedSessionId(sessId);
           }}
           onUpdateSession={handleUpdateSession}
