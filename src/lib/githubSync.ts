@@ -105,7 +105,8 @@ export async function fetchMatchesFromGitHub(
   try {
     const url = `/api/github/sync-stats?repo=${encodeURIComponent(repo)}&branch=${encodeURIComponent(branch)}&filePath=${encodeURIComponent(filePath)}`;
     const res = await fetch(url);
-    if (res.ok) {
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
       const data = await res.json();
       if (data.success && Array.isArray(data.matches)) {
         const normalized = data.matches.map(normalizeGitHubMatch);

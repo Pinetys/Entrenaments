@@ -65,8 +65,6 @@ export default function PlayerRosterModal({
   onUpdateBaremosConfig,
   triggerToast
 }: PlayerRosterModalProps) {
-  if (!isOpen) return null;
-
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(players[0]?.id || null);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterPos, setFilterPos] = useState<string>('ALL');
@@ -80,6 +78,10 @@ export default function PlayerRosterModal({
 
   const [showBaremoModal, setShowBaremoModal] = useState(false);
   const [newBaremoLabel, setNewBaremoLabel] = useState('');
+  const [baremoError, setBaremoError] = useState<string | null>(null);
+  const [confirmResetBaremos, setConfirmResetBaremos] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [confirmDeletePlayer, setConfirmDeletePlayer] = useState<{ id: string; name: string } | null>(null);
 
   // Form state for creating / editing
   const [formData, setFormData] = useState<Partial<Player>>({
@@ -121,19 +123,26 @@ export default function PlayerRosterModal({
 
   const handleRemoveBaremo = (id: string) => {
     if (baremos.length <= 1) {
-      alert('Has de tenir almenys un barem d\'avaluació.');
+      setBaremoError("Has de tenir almenys un barem d'avaluació.");
+      if (triggerToast) triggerToast("⚠️ Has de tenir almenys un barem d'avaluació.");
       return;
     }
+    setBaremoError(null);
     const updated = baremos.filter(b => b.id !== id);
     saveBaremosList(updated);
     if (triggerToast) triggerToast(`🗑️ Barem eliminat`);
   };
 
   const handleResetBaremos = () => {
-    if (window.confirm('Vols restablir els barems d\'avaluació als valors per defecte?')) {
-      saveBaremosList(DEFAULT_BAREMOS);
-      if (triggerToast) triggerToast(`🔄 Barems restablerts per defecte`);
-    }
+    setConfirmResetBaremos(true);
+    setBaremoError(null);
+  };
+
+  const confirmExecuteResetBaremos = () => {
+    saveBaremosList(DEFAULT_BAREMOS);
+    setConfirmResetBaremos(false);
+    setBaremoError(null);
+    if (triggerToast) triggerToast(`🔄 Barems restablerts per defecte`);
   };
 
   const calculatePlayerMedia = (ratings?: Record<string, number>) => {
@@ -203,9 +212,12 @@ export default function PlayerRosterModal({
   const handleSaveForm = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.name?.trim()) {
-      alert('El nom del jugador és obligatori.');
+      const msg = 'El nom del jugador és obligatori.';
+      setFormError(msg);
+      if (triggerToast) triggerToast(`⚠️ ${msg}`);
       return;
     }
+    setFormError(null);
 
     if (isAdding) {
       onAddPlayer({
@@ -245,13 +257,17 @@ export default function PlayerRosterModal({
   };
 
   const handleDelete = (id: string, name: string) => {
-    if (window.confirm(`Estàs segur que vols eliminar la fitxa del jugador ${name}?`)) {
-      onDeletePlayer(id);
-      if (selectedPlayerId === id) {
-        setSelectedPlayerId(null);
-      }
-      if (triggerToast) triggerToast(`🗑️ Jugador ${name} eliminat de la plantilla`);
+    setConfirmDeletePlayer({ id, name });
+  };
+
+  const executeDeletePlayer = () => {
+    if (!confirmDeletePlayer) return;
+    onDeletePlayer(confirmDeletePlayer.id);
+    if (selectedPlayerId === confirmDeletePlayer.id) {
+      setSelectedPlayerId(null);
     }
+    if (triggerToast) triggerToast(`🗑️ Jugador ${confirmDeletePlayer.name} eliminat de la plantilla`);
+    setConfirmDeletePlayer(null);
   };
 
   const handleAddStrength = () => {
@@ -316,6 +332,8 @@ export default function PlayerRosterModal({
   };
 
   const formMediaCalc = calculatePlayerMedia(formData.ratings as Record<string, number>);
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-60 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-0 sm:p-4 animate-fadeIn">
@@ -586,10 +604,16 @@ export default function PlayerRosterModal({
                       type="text"
                       placeholder="Ex: Marc Soler"
                       value={formData.name || ''}
-                      onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                      onChange={(e) => {
+                        setFormData({ ...formData, name: e.target.value });
+                        if (formError) setFormError(null);
+                      }}
                       className="w-full text-xs font-bold p-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white"
                       required
                     />
+                    {formError && (
+                      <p className="text-[10px] font-bold text-rose-600 mt-1">⚠️ {formError}</p>
+                    )}
                   </div>
 
                   {/* Posició */}
@@ -1237,6 +1261,36 @@ export default function PlayerRosterModal({
               ))}
             </div>
 
+            {baremoError && (
+              <div className="p-2 bg-rose-50 border border-rose-200 rounded-lg text-[11px] font-bold text-rose-700">
+                ⚠️ {baremoError}
+              </div>
+            )}
+
+            {confirmResetBaremos && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl space-y-2">
+                <p className="text-xs font-bold text-amber-900">
+                  Vols restablir els barems d'avaluació als valors per defecte?
+                </p>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetBaremos(false)}
+                    className="px-3 py-1 bg-white border border-slate-300 text-slate-700 text-xs font-bold rounded-lg hover:bg-slate-100"
+                  >
+                    Cancel·lar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={confirmExecuteResetBaremos}
+                    className="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white text-xs font-black rounded-lg"
+                  >
+                    Sí, restablir
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* RESET & CLOSE */}
             <div className="flex items-center justify-between pt-2">
               <button
@@ -1249,10 +1303,50 @@ export default function PlayerRosterModal({
 
               <button
                 type="button"
-                onClick={() => setShowBaremoModal(false)}
+                onClick={() => {
+                  setBaremoError(null);
+                  setConfirmResetBaremos(false);
+                  setShowBaremoModal(false);
+                }}
                 className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-black text-xs uppercase tracking-wider rounded-lg transition"
               >
                 Desar i Tancar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-MODAL: CONFIRM PLAYER DELETION */}
+      {confirmDeletePlayer && (
+        <div className="fixed inset-0 z-70 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-sm w-full p-5 space-y-4 text-slate-900">
+            <div className="flex items-center gap-3 text-rose-600">
+              <div className="w-10 h-10 rounded-full bg-rose-100 flex items-center justify-center shrink-0">
+                <Trash2 size={18} />
+              </div>
+              <div>
+                <h3 className="font-black text-sm uppercase tracking-tight">Eliminar Jugador?</h3>
+                <p className="text-[11px] text-slate-500 font-medium">Aquesta acció es pot desfer només restaurant còpia</p>
+              </div>
+            </div>
+            <p className="text-xs text-slate-700 font-medium leading-relaxed">
+              Estàs segur que vols eliminar la fitxa del jugador <strong className="text-slate-900">{confirmDeletePlayer.name}</strong> de la plantilla?
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setConfirmDeletePlayer(null)}
+                className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-lg transition cursor-pointer"
+              >
+                Cancel·lar
+              </button>
+              <button
+                type="button"
+                onClick={executeDeletePlayer}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-black text-xs uppercase tracking-wider rounded-lg transition cursor-pointer"
+              >
+                Sí, eliminar
               </button>
             </div>
           </div>

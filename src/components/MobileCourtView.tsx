@@ -197,8 +197,6 @@ export default function MobileCourtView({
   const [showSessionEditor, setShowSessionEditor] = useState(false);
   const [isMotionMode, setIsMotionMode] = useState(false);
   const [isUltraLightMode, setIsUltraLightMode] = useState(true);
-  const [isNightMode, setIsNightMode] = useState(false);
-  const [showTacticalDiagram, setShowTacticalDiagram] = useState(false);
   const [editorSearchText, setEditorSearchText] = useState('');
   const [addCategoryFilter, setAddCategoryFilter] = useState<'Tots' | 'Escalfament' | 'Atac' | 'Defensa'>('Tots');
   const [showSyncCallout, setShowSyncCallout] = useState(false);
@@ -464,36 +462,48 @@ export default function MobileCourtView({
     setSessionTimeLeft(75 * 60);
   }, [session.id]);
 
-  // Sync Timer when active drill changes (unless restored from localStorage)
-  const isInitialMountRef = useRef(true);
+  // Sync Timer when active drill or active session changes (unless restored from localStorage)
+  const prevSessionIdRef = useRef<string | null>(null);
   const prevActiveIndexRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (isInitialMountRef.current) {
-      isInitialMountRef.current = false;
+    const isSessionSwitch = prevSessionIdRef.current !== session.id;
+    if (isSessionSwitch) {
+      prevSessionIdRef.current = session.id;
       try {
         const saved = localStorage.getItem(`basket_planner_court_state_${session.id}`);
         if (saved) {
           const parsed = JSON.parse(saved);
           if (parsed && typeof parsed.activeDrillIndex === 'number') {
-            prevActiveIndexRef.current = parsed.activeDrillIndex;
-            setActiveDrillIndex(parsed.activeDrillIndex);
+            const clampedIdx = Math.min(Math.max(0, parsed.activeDrillIndex), Math.max(0, drillsInSession.length - 1));
+            prevActiveIndexRef.current = clampedIdx;
+            setActiveDrillIndex(clampedIdx);
+            const restoredDrill = drillsInSession[clampedIdx];
             if (typeof parsed.timeLeft === 'number' && parsed.timeLeft > 0) {
               setTimeLeft(parsed.timeLeft);
-            } else if (activeDrill) {
-              setTimeLeft(activeDrill.duration * 60);
+            } else if (restoredDrill) {
+              setTimeLeft(restoredDrill.duration * 60);
+            } else {
+              setTimeLeft(0);
             }
-            // Only restore sessionTimeLeft if the state was saved recently while timer was actively running
             const isRecent = parsed.updatedAt && (Date.now() - parsed.updatedAt < 30 * 60 * 1000);
             if (parsed.timerRunning && isRecent && typeof parsed.sessionTimeLeft === 'number' && parsed.sessionTimeLeft > 0 && parsed.sessionTimeLeft <= 75 * 60) {
               setSessionTimeLeft(parsed.sessionTimeLeft);
             } else {
               setSessionTimeLeft(75 * 60);
             }
+            setShowFinishedToast(false);
             return;
           }
         }
       } catch (e) {}
+
+      prevActiveIndexRef.current = 0;
+      setActiveDrillIndex(0);
+      const firstDrill = drillsInSession[0];
+      setTimeLeft(firstDrill ? firstDrill.duration * 60 : 0);
+      setShowFinishedToast(false);
+      return;
     }
 
     if (prevActiveIndexRef.current !== safeActiveIndex) {
@@ -506,10 +516,23 @@ export default function MobileCourtView({
         }
       }
     }
-  }, [safeActiveIndex, activeDrill?.id]);
+  }, [session.id, safeActiveIndex, activeDrill?.id, drillsInSession.length]);
 
-  // Persist court view progress to localStorage for offline / Render keep-alive resilience
+  // Persist court view progress to localStorage for offline keep-alive resilience
   const lastSavedRef = useRef<number>(0);
+  const latestCourtStateRef = useRef({
+    activeDrillIndex: 0,
+    timeLeft: 0,
+    sessionTimeLeft: 75 * 60,
+    timerRunning: false
+  });
+  latestCourtStateRef.current = {
+    activeDrillIndex: safeActiveIndex,
+    timeLeft,
+    sessionTimeLeft,
+    timerRunning
+  };
+
   useEffect(() => {
     if (!session?.id) return;
     const now = Date.now();
@@ -520,15 +543,12 @@ export default function MobileCourtView({
     lastSavedRef.current = now;
     try {
       const stateToPersist = {
-        activeDrillIndex: safeActiveIndex,
-        timeLeft,
-        sessionTimeLeft,
-        timerRunning,
+        ...latestCourtStateRef.current,
         updatedAt: now
       };
       localStorage.setItem(`basket_planner_court_state_${session.id}`, JSON.stringify(stateToPersist));
     } catch (e) {}
-  }, [session?.id, safeActiveIndex, timerRunning]);
+  }, [session?.id, safeActiveIndex, timerRunning, timeLeft]);
 
   // 1. NBA Referee Whistle (Fox 40 Classic Pealess Whistle - Authentic NBA referee pitch & acoustic beat)
   const playSynthesizedWhistle = () => {
@@ -980,25 +1000,6 @@ export default function MobileCourtView({
     };
   }, [keepScreenAwake, sessionTimerRunning, timerRunning, isScreenLocked, isWakeLockActive]);
 
-  if (drillsInSession.length === 0) {
-    return (
-      <div id="empty-court-view" className="max-w-md mx-auto text-center py-20 px-5 bg-slate-900 text-white rounded-3xl border border-slate-800 space-y-4">
-        <AlertOctagon size={44} className="text-orange-500 mx-auto animate-pulse" />
-        <h3 className="text-lg font-bold">Sense Entrenaments Programats</h3>
-        <p className="text-xs text-slate-400">
-          Has d'afegir exercicis al planificador de la sessió seleccionada abans d'obrir el Modo Pista (Mòbil).
-        </p>
-        <button
-          id="btn-empty-back"
-          onClick={onBackToPlanner}
-          className="px-5 py-2.5 bg-orange-600 hover:bg-orange-700 text-xs font-bold uppercase rounded-xl transition cursor-pointer"
-        >
-          Tornar al Planificador
-        </button>
-      </div>
-    );
-  }
-
   // Format seconds to MM:SS
   const formatTime = (secs: number) => {
     const mins = Math.floor(secs / 60);
@@ -1281,7 +1282,7 @@ export default function MobileCourtView({
               .map(s => {
                 const isDia = s.id.startsWith('dia');
                 const num = isDia ? s.id.replace('dia', '') : s.id;
-                const label = isDia ? `S${num}` : `S.${s.id.slice(0, 4)}`;
+                const label = isDia ? `S${num}` : (s.id.startsWith('sess-post-match') ? 'POST' : 'EXT');
                 const timePart = s.scheduledTime ? s.scheduledTime.split('T')[0].slice(5) : '';
                 return { id: s.id, label, defaultTitle: timePart || (isDia ? `S${num}` : s.name) };
               }).map(s => {
@@ -1334,6 +1335,25 @@ export default function MobileCourtView({
         </div>
       )}
 
+      {drillsInSession.length === 0 || !activeDrill ? (
+        <div id="empty-court-view" className="flex-1 flex flex-col items-center justify-center text-center py-16 px-6 space-y-4">
+          <AlertOctagon size={44} className="text-orange-500 mx-auto animate-pulse" />
+          <h3 className="text-lg font-bold">Sense Entrenaments Programats</h3>
+          <p className="text-xs text-slate-400 max-w-xs">
+            Aquesta sessió encara no té exercicis. Pots seleccionar una altra sessió a la barra superior o tornar al planificador per afegir-ne.
+          </p>
+          {!isSharedMobile && (
+            <button
+              id="btn-empty-back"
+              onClick={onBackToPlanner}
+              className="px-5 py-2.5 bg-orange-600 hover:bg-orange-700 text-xs font-bold uppercase rounded-xl transition cursor-pointer"
+            >
+              Tornar al Planificador
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
       {/* COMPACT ACTIVE 75' SESSION BAR (Shows when 75 min timer is running) */}
       {sessionTimerRunning && (
         <div className="px-4 py-2 bg-gradient-to-r from-orange-950 via-slate-900 to-orange-950 border-b border-orange-500/30 flex items-center justify-between shrink-0 z-20">
@@ -1667,7 +1687,6 @@ export default function MobileCourtView({
               type="button"
               onClick={() => {
                 setIsUltraLightMode(!isUltraLightMode);
-                if (isUltraLightMode) setShowTacticalDiagram(true);
               }}
               className={`px-2.5 py-1.5 text-[10px] font-black uppercase tracking-wider rounded-lg transition flex items-center gap-1 cursor-pointer active:scale-95 ${
                 isUltraLightMode 
@@ -2268,6 +2287,8 @@ export default function MobileCourtView({
             );
           })}
         </div>
+      )}
+        </>
       )}
 
       {/* SESSION EDITOR DRAWER IN MOBILE VIEW REMOVED FOR PISTA READ-ONLY MODE */}

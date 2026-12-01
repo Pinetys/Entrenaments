@@ -40,6 +40,12 @@ interface DayPlanningModalProps {
   triggerToast?: (msg: string) => void;
 }
 
+function formatSessBadge(id: string): string {
+  if (/^dia\d+$/i.test(id)) return `S${id.replace(/^dia/i, '')}`;
+  if (id.startsWith('sess-post-match')) return 'POST';
+  return 'EXT';
+}
+
 export const DayPlanningModal: React.FC<DayPlanningModalProps> = ({
   isOpen,
   onClose,
@@ -115,6 +121,7 @@ export const DayPlanningModal: React.FC<DayPlanningModalProps> = ({
   // State for assigning an existing session
   const [assignSessionId, setAssignSessionId] = useState<string>('');
   const [assignTime, setAssignTime] = useState<string>(defaultTime);
+  const [confirmSessionAction, setConfirmSessionAction] = useState<'unschedule' | 'delete' | null>(null);
 
   const initializedContextRef = useRef<string>('');
 
@@ -122,6 +129,7 @@ export const DayPlanningModal: React.FC<DayPlanningModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       initializedContextRef.current = '';
+      setConfirmSessionAction(null);
       return;
     }
     const contextKey = `${dateStr}::${scheduledSession?.id || 'none'}`;
@@ -131,6 +139,7 @@ export const DayPlanningModal: React.FC<DayPlanningModalProps> = ({
       setSessionTitle(scheduledSession.name || '');
       if (initializedContextRef.current !== contextKey) {
         setIsEditingTitle(false);
+        setConfirmSessionAction(null);
         initializedContextRef.current = contextKey;
       }
     } else if (initializedContextRef.current !== contextKey) {
@@ -145,6 +154,7 @@ export const DayPlanningModal: React.FC<DayPlanningModalProps> = ({
       setAssignSessionId(unassigned ? unassigned.id : (selectedSessionId || 'dia1'));
       setAssignTime(defaultTime);
       setIsEditingTitle(false);
+      setConfirmSessionAction(null);
     }
   }, [isOpen, dateStr, scheduledSession?.id, scheduledSession?.scheduledTime, scheduledSession?.name, defaultTime, nextNum, selectedSessionId, sessionList]);
 
@@ -214,15 +224,18 @@ export const DayPlanningModal: React.FC<DayPlanningModalProps> = ({
     };
     onUpdateSession(updated);
     onSelectSession(targetSession.id);
-    triggerToast?.(`🏀 Sessió ${targetSession.id.toUpperCase()} assignada pel ${dayNameFormatted}!`);
+    triggerToast?.(`🏀 Sessió ${formatSessBadge(targetSession.id)} assignada pel ${dayNameFormatted}!`);
     onClose();
   };
 
   // All session options for assign dropdown
   const allSessionOptions: TrainingSession[] = [...sessionList].sort((a, b) => {
-    const aNum = parseInt(a.id.replace('dia', ''), 10) || 0;
-    const bNum = parseInt(b.id.replace('dia', ''), 10) || 0;
-    return aNum - bNum;
+    const aIsDia = /^dia(\d+)$/i.test(a.id);
+    const bIsDia = /^dia(\d+)$/i.test(b.id);
+    const aNum = aIsDia ? parseInt(a.id.replace(/^dia/i, ''), 10) : 9999;
+    const bNum = bIsDia ? parseInt(b.id.replace(/^dia/i, ''), 10) : 9999;
+    if (aNum !== bNum) return aNum - bNum;
+    return a.id.localeCompare(b.id);
   });
 
   return (
@@ -303,7 +316,7 @@ export const DayPlanningModal: React.FC<DayPlanningModalProps> = ({
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-black font-mono uppercase bg-orange-600 text-white px-2 py-0.5 rounded">
-                        🏀 S{scheduledSession.id.replace('dia', '')}
+                        🏀 {formatSessBadge(scheduledSession.id)}
                       </span>
                       <span className="text-[10px] font-mono font-bold text-orange-950 bg-orange-200/80 px-2 py-0.5 rounded">
                         {scheduledSession.drills?.length || 0} Exercicis · {scheduledSession.totalDuration || 75}′
@@ -409,12 +422,7 @@ export const DayPlanningModal: React.FC<DayPlanningModalProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => {
-                      if (window.confirm(`Vols desprogramar la sessió ${scheduledSession.id.toUpperCase()} d'aquest dia? (Els exercicis es conservaran al banc de sessions)`)) {
-                        onUnscheduleSession(scheduledSession.id);
-                        triggerToast?.(`📅 Sessió desprogramada del ${dayNameFormatted}!`);
-                      }
-                    }}
+                    onClick={() => setConfirmSessionAction('unschedule')}
                     className="py-2 px-3 bg-white hover:bg-rose-50 border border-slate-300 hover:border-rose-300 text-slate-700 hover:text-rose-700 font-bold text-xs rounded-lg flex items-center gap-1.5 transition cursor-pointer"
                     title="Alliberar aquest dia sense esborrar els exercicis de la sessió"
                   >
@@ -422,21 +430,51 @@ export const DayPlanningModal: React.FC<DayPlanningModalProps> = ({
                     <span>Desprogramar</span>
                   </button>
 
-                  {onDeleteSession && scheduledSession.id.startsWith('dia') && parseInt(scheduledSession.id.replace('dia',''), 10) > 10 && (
+                  {onDeleteSession && (scheduledSession.id.startsWith('sess-') || (scheduledSession.id.startsWith('dia') && parseInt(scheduledSession.id.replace('dia',''), 10) > 10)) && (
                     <button
                       type="button"
-                      onClick={() => {
-                        if (window.confirm(`Segur que vols eliminar completament la sessió ${scheduledSession.id.toUpperCase()}?`)) {
-                          onDeleteSession(scheduledSession.id);
-                        }
-                      }}
-                      className="p-2 text-rose-500 hover:text-rose-700 hover:bg-rose-100 rounded-lg transition"
+                      onClick={() => setConfirmSessionAction('delete')}
+                      className="p-2 text-rose-500 hover:text-rose-700 hover:bg-rose-100 rounded-lg transition cursor-pointer"
                       title="Eliminar sessió"
                     >
                       <Trash2 size={15} />
                     </button>
                   )}
                 </div>
+
+                {confirmSessionAction && (
+                  <div className="bg-rose-50 border border-rose-200 rounded-lg p-3 space-y-2 animate-in fade-in duration-150">
+                    <p className="text-xs font-bold text-rose-900">
+                      {confirmSessionAction === 'unschedule'
+                        ? `Vols desprogramar la sessió ${formatSessBadge(scheduledSession.id)} d'aquest dia? (Els exercicis es conservaran)`
+                        : `Segur que vols eliminar completament la sessió ${formatSessBadge(scheduledSession.id)}?`}
+                    </p>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmSessionAction(null)}
+                        className="px-3 py-1 bg-white border border-slate-300 text-slate-700 text-xs font-bold rounded-md hover:bg-slate-100 cursor-pointer"
+                      >
+                        Cancel·lar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (confirmSessionAction === 'unschedule') {
+                            onUnscheduleSession(scheduledSession.id);
+                            triggerToast?.(`📅 Sessió desprogramada del ${dayNameFormatted}!`);
+                          } else if (onDeleteSession) {
+                            onDeleteSession(scheduledSession.id);
+                          }
+                          setConfirmSessionAction(null);
+                        }}
+                        className="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white text-xs font-black rounded-md cursor-pointer"
+                      >
+                        {confirmSessionAction === 'unschedule' ? 'Sí, desprogramar' : 'Sí, eliminar'}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               /* NO SESSION: TABS TO CREATE OR ASSIGN */
@@ -566,7 +604,7 @@ export const DayPlanningModal: React.FC<DayPlanningModalProps> = ({
                         >
                           {allSessionOptions.map((s) => (
                             <option key={s.id} value={s.id}>
-                              {s.id.toUpperCase()}: {s.name} ({s.drills?.length || 0} ex.)
+                              {formatSessBadge(s.id)}: {s.name} ({s.drills?.length || 0} ex.)
                             </option>
                           ))}
                         </select>
@@ -610,7 +648,7 @@ export const DayPlanningModal: React.FC<DayPlanningModalProps> = ({
                           const currentSchedDate = s.scheduledTime ? s.scheduledTime.split('T')[0] : '';
                           return (
                             <option key={s.id} value={s.id}>
-                              {s.id.toUpperCase()}: {s.name} ({s.drills?.length || 0} ex.)
+                              {formatSessBadge(s.id)}: {s.name} ({s.drills?.length || 0} ex.)
                               {isCurrentlyScheduled ? ` [Actualment: ${currentSchedDate}]` : ' [Pendent]'}
                             </option>
                           );

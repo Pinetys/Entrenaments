@@ -39,6 +39,13 @@ import SimplifiedSessionPdfModal from './SimplifiedSessionPdfModal';
 const EMPTY_BOARD = { paths: [], pins: [] };
 const NOOP_CHANGE = () => {};
 
+const formatSessionBadge = (id: string) => {
+  const match = id.match(/^dia(\d+)$/i);
+  if (match) return `S${match[1]}`;
+  if (id.startsWith('sess-post-match')) return 'POST';
+  return 'EXT';
+};
+
 const FALLBACK_DRILL_METADATA: Record<string, { title: string; category: DrillCategory; description?: string; setupInstructions?: string }> = {
   'drill-rueda-11': {
     title: "Roda d'11 de Contraatac Continuat",
@@ -143,6 +150,7 @@ export function getEnhancedSessionDrills(
       setupInstructions: originalDrill?.setupInstructions || fallbackMeta?.setupInstructions || '',
       description: originalDrill?.description || fallbackMeta?.description || '',
       objectives: originalDrill?.objectives || [],
+      materials: originalDrill?.materials || [],
       playersNeeded: originalDrill?.playersNeeded || 0,
       boardState: originalDrill?.boardState || { paths: [], pins: [] },
       boardStates: originalDrill?.boardStates,
@@ -220,7 +228,9 @@ export default function SessionPlanner({
   const [showDuplicateDropdown, setShowDuplicateDropdown] = useState(false);
   const [drillToDelete, setDrillToDelete] = useState<Drill | null>(null);
   const [showClearSessionConfirm, setShowClearSessionConfirm] = useState(false);
-  const [duplicateTargetSession, setDuplicateTargetSession] = useState<{ sourceId: string; targetId: string; targetNum: number; drillsCount: number } | null>(null);
+  const [duplicateTargetSession, setDuplicateTargetSession] = useState<{ sourceId: string; targetId: string; targetBadge: string; targetLabel: string; drillsCount: number } | null>(null);
+  const [pendingPreset, setPendingPreset] = useState<'balanced' | 'defensive' | 'preMatch' | null>(null);
+  const [showPdfTipBanner, setShowPdfTipBanner] = useState(false);
 
   // State for show print preview mode
   const [showPrintPreview, setShowPrintPreview] = useState(false);
@@ -419,14 +429,8 @@ export default function SessionPlanner({
     setTouchStartY(null);
   };
 
-  // Load Presets tailored specifically for Junior A Catalan League
-  const loadPreset = (presetType: 'balanced' | 'defensive' | 'preMatch') => {
-    if (session.drills.length > 0) {
-      if (!window.confirm(`Estàs segur que vols eliminar els ${session.drills.length} exercicis actuals d'aquesta sessió per carregar el preset?`)) {
-        return;
-      }
-    }
-
+  // Execute presets tailored specifically for Junior A Catalan League
+  const executeLoadPreset = (presetType: 'balanced' | 'defensive' | 'preMatch') => {
     let presetDrills: { drillId: string; duration: number; notes: string }[] = [];
 
     if (presetType === 'balanced') {
@@ -445,8 +449,8 @@ export default function SessionPlanner({
       const sys = drills.find(d => d.category === 'Atac')?.id;
       if (sys && sys !== press) {
         presetDrills.push({ drillId: sys, duration: 15, notes: 'Juego real 5v5 con arbitraje riguroso para meter presión de partido.' });
-      } else {
-        presetDrills.push({ drillId: drills[0]?.id, duration: 15, notes: 'Juego real 5v5 libre pero anotando solo canastas en transición rápida.' });
+      } else if (drills[0]?.id) {
+        presetDrills.push({ drillId: drills[0].id, duration: 15, notes: 'Juego real 5v5 libre pero anotando solo canastas en transición rápida.' });
       }
     } else if (presetType === 'defensive') {
       const press = drills.find(d => d.id === 'drill-press-break')?.id || drills[2]?.id;
@@ -459,7 +463,7 @@ export default function SessionPlanner({
       presetDrills.push({ drillId: 'virtual-freethrows', duration: 4, notes: 'Tirs de fatiga per baixar les pulsacions d’exigència.' });
       if (press) presetDrills.push({ drillId: press, duration: 20, notes: 'Presionar después de canasta. Dos contra uno agresivo.' });
       if (drills[3]?.id) presetDrills.push({ drillId: drills[3].id, duration: 10, notes: 'Tiro de perimetro bajo pulsaciones altas.' });
-      presetDrills.push({ drillId: drills[0]?.id, duration: 8, notes: 'Tancament de balanç defensiu a pista sencera.' });
+      if (drills[0]?.id) presetDrills.push({ drillId: drills[0].id, duration: 8, notes: 'Tancament de balanç defensiu a pista sencera.' });
     } else if (presetType === 'preMatch') {
       const shot = drills.find(d => d.id === 'drill-rueda-tiro-competitiva')?.id || drills[3]?.id;
       const press = drills.find(d => d.id === 'drill-press-break')?.id || drills[2]?.id;
@@ -473,7 +477,7 @@ export default function SessionPlanner({
       
       const pnr = drills.find(d => d.id === 'drill-pnr-def')?.id || drills[1]?.id;
       if (pnr) presetDrills.push({ drillId: pnr, duration: 15, notes: 'Repaso de defensas especiales pre-partido.' });
-      presetDrills.push({ drillId: drills[0]?.id, duration: 13, notes: 'Rueda táctica de tiros libres finales de tensión.' });
+      if (drills[0]?.id) presetDrills.push({ drillId: drills[0].id, duration: 13, notes: 'Rueda táctica de tiros libres finales de tensión.' });
     }
 
     onChangeSession({
@@ -481,6 +485,14 @@ export default function SessionPlanner({
       drills: presetDrills,
       totalDuration: presetDrills.reduce((acc, curr) => acc + curr.duration, 0)
     });
+  };
+
+  const loadPreset = (presetType: 'balanced' | 'defensive' | 'preMatch') => {
+    if (session.drills.length > 0) {
+      setPendingPreset(presetType);
+      return;
+    }
+    executeLoadPreset(presetType);
   };
 
   const clearSession = () => {
@@ -541,7 +553,7 @@ export default function SessionPlanner({
             {/* Session title & ID badge */}
             <div className="flex items-center gap-2 flex-1 min-w-0">
               <span className="px-2.5 py-1 bg-orange-500 text-white font-black text-xs rounded font-mono shrink-0 shadow-xs">
-                S{session.id.replace('dia', '')}
+                {formatSessionBadge(session.id)}
               </span>
               <input
                 id="session-name-editor-input"
@@ -585,47 +597,43 @@ export default function SessionPlanner({
                     </div>
                     <div className="space-y-1 max-h-48 overflow-y-auto no-scrollbar">
                       {(allSessions
-                        ? Object.keys(allSessions).map(k => {
-                            const match = k.match(/dia(\d+)/);
-                            return { id: k, num: match ? parseInt(match[1], 10) : k };
+                        ? Object.keys(allSessions).sort((a, b) => {
+                            const ma = a.match(/^dia(\d+)$/i);
+                            const mb = b.match(/^dia(\d+)$/i);
+                            if (ma && mb) return parseInt(ma[1], 10) - parseInt(mb[1], 10);
+                            if (ma) return -1;
+                            if (mb) return 1;
+                            return a.localeCompare(b);
                           })
-                        : [
-                            { id: 'dia1', num: 1 },
-                            { id: 'dia2', num: 2 },
-                            { id: 'dia3', num: 3 },
-                            { id: 'dia4', num: 4 },
-                            { id: 'dia5', num: 5 },
-                            { id: 'dia6', num: 6 },
-                            { id: 'dia7', num: 7 },
-                            { id: 'dia8', num: 8 },
-                            { id: 'dia9', num: 9 },
-                            { id: 'dia10', num: 10 }
-                          ]
+                        : Array.from({ length: 15 }, (_, idx) => `dia${idx + 1}`)
                       )
-                      .filter(s => s.id !== session.id)
-                      .map(target => {
-                        const destSession = allSessions ? allSessions[target.id] : (activePlan[target.id as keyof WeeklyPlan] as TrainingSession | undefined);
+                      .filter(id => id !== session.id)
+                      .map(id => {
+                        const destSession = allSessions ? allSessions[id] : (activePlan[id as keyof WeeklyPlan] as TrainingSession | undefined);
                         const drillsCount = destSession?.drills?.length || 0;
+                        const badge = formatSessionBadge(id);
+                        const label = destSession?.name || badge;
                         return (
                           <button
-                            key={target.id}
+                            key={id}
                             onClick={() => {
                               if (drillsCount > 0) {
                                 setDuplicateTargetSession({
                                   sourceId: session.id,
-                                  targetId: target.id,
-                                  targetNum: target.num,
+                                  targetId: id,
+                                  targetBadge: badge,
+                                  targetLabel: label,
                                   drillsCount
                                 });
                               } else {
-                                onDuplicateSession(session.id, target.id);
+                                onDuplicateSession(session.id, id);
                                 setShowDuplicateDropdown(false);
                               }
                             }}
-                            className="w-full text-left px-2 py-1 bg-white hover:bg-orange-50 font-medium text-slate-700 border border-slate-100 flex items-center justify-between text-xs transition cursor-pointer rounded"
+                            className="w-full text-left px-2 py-1 bg-white hover:bg-orange-50 font-medium text-slate-700 border border-slate-100 flex items-center justify-between text-xs transition cursor-pointer rounded gap-1.5"
                           >
-                            <span className="truncate">Sessió {target.num}: {destSession?.name || `S${target.num}`}</span>
-                            <span className="text-[9px] font-mono text-slate-400">{drillsCount > 0 ? `${drillsCount} ex.` : 'Buda'}</span>
+                            <span className="truncate"><strong className="font-mono text-orange-600">{badge}</strong> · {label}</span>
+                            <span className="text-[9px] font-mono text-slate-400 shrink-0">{drillsCount > 0 ? `${drillsCount} ex.` : 'Buida'}</span>
                           </button>
                         );
                       })}
@@ -1717,54 +1725,72 @@ export default function SessionPlanner({
               </div>
             </div>
 
-            {/* Progress of the 8 days weekly plan */}
-            <div className="pt-2">
-              <div className="flex justify-between text-[10px] text-slate-400 font-extrabold uppercase tracking-wide mb-1.5">
-                <span>Completades (Local)</span>
-                <span>{completedSessionIds.length} / 8</span>
-              </div>
-              
-              {/* 8 squares of active plan */}
-              <div className="grid grid-cols-4 gap-1.5">
-                {[
-                  { id: 'dia1', num: 1 },
-                  { id: 'dia2', num: 2 },
-                  { id: 'dia3', num: 3 },
-                  { id: 'dia4', num: 4 },
-                  { id: 'dia5', num: 5 },
-                  { id: 'dia6', num: 6 },
-                  { id: 'dia7', num: 7 },
-                  { id: 'dia8', num: 8 },
-                ].map(day => {
-                  const count = getSessionCompletionsCount(day.id);
-                  const isSessCompleted = count > 0;
-                  return (
-                    <div
-                      key={day.id}
-                      className={`py-1.5 border text-center rounded flex flex-col justify-between ${
-                        isSessCompleted 
-                          ? count > 1 
-                            ? 'bg-orange-50 border-orange-300 text-orange-950 font-black'
-                            : 'bg-emerald-50 border-emerald-300 text-emerald-950 font-bold'
-                          : 'bg-slate-50 border-slate-200 text-slate-400'
-                      }`}
-                      title={`Sessió ${day.num}: ${count} repeticions.`}
-                    >
-                      <span className="text-[10px] font-mono leading-tight">S{day.num}</span>
-                      {count > 0 ? (
-                        <span className="text-[9px] font-mono font-black text-orange-655 block leading-tight mt-0.5">x{count}</span>
-                      ) : (
-                        <span className="text-[8px] opacity-40">☐</span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="mt-3 bg-slate-50 border border-slate-200 rounded p-2 text-xs text-slate-650 font-bold flex justify-between items-center">
-                <span>📈 Total Microcicle:</span>
-                <span className="font-black text-orange-700 font-mono">{cycleTotalPracticeCount}</span>
-              </div>
-            </div>
+            {/* Dynamic Progress across all active sessions */}
+            {(() => {
+              const gridSessionIds = Array.from(
+                new Set([
+                  ...(allSessions ? Object.keys(allSessions) : []),
+                  ...(activePlan.sessions ? Object.keys(activePlan.sessions) : []),
+                  ...Object.keys(activePlan).filter(k => k.startsWith('dia') || k.startsWith('sess-'))
+                ])
+              ).sort((a, b) => {
+                const ma = a.match(/^dia(\d+)$/i);
+                const mb = b.match(/^dia(\d+)$/i);
+                if (ma && mb) return parseInt(ma[1], 10) - parseInt(mb[1], 10);
+                if (ma) return -1;
+                if (mb) return 1;
+                return a.localeCompare(b);
+              });
+
+              const finalGridIds = gridSessionIds.length > 0
+                ? gridSessionIds
+                : ['dia1', 'dia2', 'dia3', 'dia4', 'dia5', 'dia6', 'dia7', 'dia8'];
+
+              const completedUniqueCount = finalGridIds.filter(id => getSessionCompletionsCount(id) > 0).length;
+
+              return (
+                <div className="pt-2">
+                  <div className="flex justify-between text-[10px] text-slate-400 font-extrabold uppercase tracking-wide mb-1.5">
+                    <span>Completades (Local)</span>
+                    <span>{completedUniqueCount} / {finalGridIds.length}</span>
+                  </div>
+
+                  {/* Dynamic squares of active plan */}
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {finalGridIds.map(sessId => {
+                      const count = getSessionCompletionsCount(sessId);
+                      const isSessCompleted = count > 0;
+                      const badge = formatSessionBadge(sessId);
+                      const sessName = allSessions?.[sessId]?.name || activePlan.sessions?.[sessId]?.name || badge;
+                      return (
+                        <div
+                          key={sessId}
+                          className={`py-1.5 border text-center rounded flex flex-col justify-between ${
+                            isSessCompleted 
+                              ? count > 1 
+                                ? 'bg-orange-50 border-orange-300 text-orange-950 font-black'
+                                : 'bg-emerald-50 border-emerald-300 text-emerald-950 font-bold'
+                              : 'bg-slate-50 border-slate-200 text-slate-400'
+                          }`}
+                          title={`${sessName}: ${count} repeticions.`}
+                        >
+                          <span className="text-[10px] font-mono leading-tight">{badge}</span>
+                          {count > 0 ? (
+                            <span className="text-[9px] font-mono font-black text-orange-655 block leading-tight mt-0.5">x{count}</span>
+                          ) : (
+                            <span className="text-[8px] opacity-40">☐</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-3 bg-slate-50 border border-slate-200 rounded p-2 text-xs text-slate-650 font-bold flex justify-between items-center">
+                    <span>📈 Total Microcicle:</span>
+                    <span className="font-black text-orange-700 font-mono">{cycleTotalPracticeCount}</span>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           {/* Simple Completions history log list */}
@@ -1785,15 +1811,7 @@ export default function SessionPlanner({
                     minute: '2-digit'
                   });
                   
-                  let sessionNum = 0;
-                  if (item.sessionId === 'dia1') sessionNum = 1;
-                  else if (item.sessionId === 'dia2') sessionNum = 2;
-                  else if (item.sessionId === 'dia3') sessionNum = 3;
-                  else if (item.sessionId === 'dia4') sessionNum = 4;
-                  else if (item.sessionId === 'dia5') sessionNum = 5;
-                  else if (item.sessionId === 'dia6') sessionNum = 6;
-                  else if (item.sessionId === 'dia7') sessionNum = 7;
-                  else if (item.sessionId === 'dia8') sessionNum = 8;
+                  const sessBadge = formatSessionBadge(item.sessionId);
 
                   return (
                     <div
@@ -1803,7 +1821,7 @@ export default function SessionPlanner({
                       <div className="min-w-0 flex-grow text-left">
                         <div className="flex items-center gap-1">
                           <span className="px-1 py-0.2 bg-orange-100 text-orange-950 font-black font-mono text-[8px] uppercase rounded">
-                            S{sessionNum}
+                            {sessBadge}
                           </span>
                           <span className="text-[8.5px] text-slate-400 font-mono shrink-0">{dateFormatted}</span>
                         </div>
@@ -1856,9 +1874,13 @@ export default function SessionPlanner({
                 </button>
                 <button
                   type="button"
-                  className="py-1.5 px-3 bg-slate-905 hover:bg-slate-800 text-slate-800 font-black text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer uppercase tracking-wider text-[10px]"
+                  className={`py-1.5 px-3 font-black text-xs rounded-xl shadow-sm transition active:scale-95 cursor-pointer uppercase tracking-wider text-[10px] ${
+                    showPdfTipBanner
+                      ? 'bg-amber-500 text-white'
+                      : 'bg-slate-905 hover:bg-slate-800 text-slate-800'
+                  }`}
                   title="Consell per desar en PDF"
-                  onClick={() => alert("💡 CONSELL PER GUARDAR EN PDF:\n\nAl menú de col·locació de la teva impressora de sistema, selecciona 'Anomena com a PDF' o 'Anomena en PDF' com a destí. Pots escollir format 'Sense Marges' o 'Escala 100%' per mantenir l'elegància del disseny adaptat.")}
+                  onClick={() => setShowPdfTipBanner(prev => !prev)}
                 >
                   💡 Com desar?
                 </button>
@@ -1880,6 +1902,22 @@ export default function SessionPlanner({
                 </button>
               </div>
             </div>
+
+            {showPdfTipBanner && (
+              <div className="bg-amber-50 border-b border-amber-200 px-6 py-3 flex items-start justify-between gap-3 text-xs text-amber-950 print:hidden">
+                <p className="leading-relaxed">
+                  <strong>💡 Consell per guardar en PDF:</strong> Al menú d'impressió del teu navegador o sistema, selecciona <strong>«Desa com a PDF»</strong> com a destí i escull format <strong>A4</strong> (escala 100%) per mantenir tots els diagrames nítids.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowPdfTipBanner(false)}
+                  className="text-amber-700 hover:text-amber-950 p-1 rounded cursor-pointer shrink-0"
+                  title="Amagar consell"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
 
             {/* ACTIVE DOCUMENT PREVIEW AREA (Prints directly!) */}
             <div className="flex-1 overflow-y-auto p-8 md:p-12 space-y-8 print:p-0 print:overflow-visible text-slate-900 select-text">
@@ -2155,9 +2193,9 @@ export default function SessionPlanner({
             <div className="w-12 h-12 bg-rose-100 text-rose-600 rounded-2xl flex items-center justify-center mx-auto mb-2">
               <span className="text-2xl">⚠️</span>
             </div>
-            <h3 className="text-base font-black text-slate-800 uppercase tracking-tight">Sobreescriure Sessió {duplicateTargetSession.targetNum}?</h3>
+            <h3 className="text-base font-black text-slate-800 uppercase tracking-tight">Sobreescriure {duplicateTargetSession.targetBadge}?</h3>
             <p className="text-xs text-slate-500 leading-relaxed font-semibold">
-              S'eliminaran els <span className="text-rose-650 font-bold">{duplicateTargetSession.drillsCount} exercicis</span> actuals de la "Sessió {duplicateTargetSession.targetNum}" per duplicar aquesta sessió. Vols prosseguir?
+              S'eliminaran els <span className="text-rose-650 font-bold">{duplicateTargetSession.drillsCount} exercicis</span> actuals de "{duplicateTargetSession.targetLabel}" per duplicar aquesta sessió. Vols prosseguir?
             </p>
             <div className="flex items-center gap-2 pt-2">
               <button
@@ -2174,6 +2212,40 @@ export default function SessionPlanner({
               <button
                 type="button"
                 onClick={() => setDuplicateTargetSession(null)}
+                className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-black uppercase tracking-wider transition cursor-pointer border-none"
+              >
+                Cancel·lar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CUSTOM CONFIRMATION DIALOG FOR PRESET LOAD */}
+      {pendingPreset && (
+        <div className="fixed inset-0 bg-slate-950/75 flex items-center justify-center p-4 z-50 backdrop-blur-xs select-none">
+          <div className="bg-[#fdfbf7] border border-slate-100 rounded-3xl shadow-2xl p-6 max-w-sm w-full space-y-4 animate-in fade-in zoom-in duration-150 text-center">
+            <div className="w-12 h-12 bg-amber-100 text-amber-600 rounded-2xl flex items-center justify-center mx-auto mb-2">
+              <span className="text-2xl">⚠️</span>
+            </div>
+            <h3 className="text-base font-black text-slate-800 uppercase tracking-tight">Carregar Preset?</h3>
+            <p className="text-xs text-slate-500 leading-relaxed font-semibold">
+              Estàs segur que vols substituir els <span className="text-rose-600 font-bold">{session.drills.length} exercicis</span> actuals d'aquesta sessió per carregar el preset?
+            </p>
+            <div className="flex items-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  executeLoadPreset(pendingPreset);
+                  setPendingPreset(null);
+                }}
+                className="flex-1 py-2.5 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-xs font-black uppercase tracking-wider transition cursor-pointer border-none"
+              >
+                Sí, carregar
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingPreset(null)}
                 className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-black uppercase tracking-wider transition cursor-pointer border-none"
               >
                 Cancel·lar

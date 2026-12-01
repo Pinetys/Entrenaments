@@ -35,6 +35,7 @@ import {
   BarChart3
 } from 'lucide-react';
 import coachPinetyLogo from './assets/images/coach_pinety_logo_1785329115241.jpg';
+import defaultCoachAvatar from './assets/images/coach_avatar_profile_1782414908020.jpg';
 import { Drill, TrainingSession, AppState, WeeklyPlan, SessionCompletion, SessionTemplate, MatchAnnotation, Player, TeamType } from './types';
 import { DEFAULT_SESSION_TEMPLATES } from './data/defaultTemplates';
 import { DEFAULT_JUNIOR_PLAYERS } from './data/defaultPlayers';
@@ -72,13 +73,42 @@ import {
 } from './data/defaultWeeklyPlans';
 
 const LOCAL_STORAGE_KEY = 'basket_planner_junior_a_state';
+const DELETED_DRILLS_STORAGE_KEY = 'basket_planner_deleted_drill_ids';
+const LEGACY_DEFAULT_AVATAR_PATH = '/src/assets/images/coach_avatar_profile_1782414908020.jpg';
+
+const formatSessionShortBadge = (id: string): string => {
+  const match = id.match(/^dia(\d+)$/i);
+  if (match) return `S${match[1]}`;
+  if (id.startsWith('sess-post-match')) return 'POST';
+  return 'EXT';
+};
+
+const getNextWednesdayIsoDate = (): string => {
+  const now = new Date();
+  const day = now.getDay();
+  const diff = (3 - day + 7) % 7 || 7;
+  const nextWed = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diff);
+  return `${nextWed.getFullYear()}-${String(nextWed.getMonth() + 1).padStart(2, '0')}-${String(nextWed.getDate()).padStart(2, '0')}T20:00`;
+};
 
 const DEFAULT_COACH_PROFILE: CoachProfile = {
   name: "David Pino",
   email: "dpinogay@gmail.com",
   team: "Junior Masculí • Nivell A (FCBQ)",
   level: "Júnior A • FCBQ",
-  avatar: "/src/assets/images/coach_avatar_profile_1782414908020.jpg"
+  avatar: defaultCoachAvatar
+};
+
+const normalizeCoachProfile = (profile?: Partial<CoachProfile> | null): CoachProfile => {
+  if (!profile) return DEFAULT_COACH_PROFILE;
+  const avatar = (!profile.avatar || profile.avatar === LEGACY_DEFAULT_AVATAR_PATH)
+    ? defaultCoachAvatar
+    : profile.avatar;
+  return {
+    ...DEFAULT_COACH_PROFILE,
+    ...profile,
+    avatar
+  };
 };
 
 export const CALENDAR_SESSION_METADATA: Record<string, { label: string; dateStr: string; dayOfWeek: string; defaultTitle: string }> = {
@@ -487,19 +517,37 @@ export const EXCLUDED_DRILL_IDS = new Set([
   'drill-5v5-real'
 ]);
 
+const getDeletedDrillIds = (): Set<string> => {
+  try {
+    const raw = localStorage.getItem(DELETED_DRILLS_STORAGE_KEY);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) return new Set(arr.filter((x): x is string => typeof x === 'string'));
+    }
+  } catch (e) {}
+  return new Set();
+};
+
+const saveDeletedDrillIds = (ids: Set<string>) => {
+  try {
+    localStorage.setItem(DELETED_DRILLS_STORAGE_KEY, JSON.stringify(Array.from(ids)));
+  } catch (e) {}
+};
+
 export function filterUserOnlyDrills(drillsList: Drill[]): Drill[] {
   const map = new Map<string, Drill>();
+  const deletedDrillIds = getDeletedDrillIds();
 
-  // 1. Permanent user custom drills
+  // 1. Permanent user custom drills (unless deleted by user)
   USER_CUSTOM_DRILLS.forEach(d => {
-    if (!EXCLUDED_DRILL_IDS.has(d.id)) {
+    if (!EXCLUDED_DRILL_IDS.has(d.id) && !deletedDrillIds.has(d.id)) {
       map.set(d.id, d);
     }
   });
 
   // 2. Incoming drills (custom drills created or imported)
   (drillsList || []).forEach(d => {
-    if (d && d.id && !EXCLUDED_DRILL_IDS.has(d.id)) {
+    if (d && d.id && !EXCLUDED_DRILL_IDS.has(d.id) && !deletedDrillIds.has(d.id)) {
       const existing = map.get(d.id);
       if (!existing) {
         map.set(d.id, d);
@@ -554,7 +602,7 @@ export default function App() {
   const [coachProfile, setCoachProfile] = useState<CoachProfile>(() => {
     try {
       const stored = localStorage.getItem('basket_planner_coach_profile');
-      if (stored) return JSON.parse(stored);
+      if (stored) return normalizeCoachProfile(JSON.parse(stored));
     } catch (e) {}
     return DEFAULT_COACH_PROFILE;
   });
@@ -669,6 +717,7 @@ export default function App() {
     }
 
     // Automatically synchronize to current date for the selected team
+    userSelectedSessionRef.current = true;
     if (effectiveTargetPlan) {
       const allSess = { ...(effectiveTargetPlan.sessions || {}), ...effectiveTargetPlan };
       const sessMap: Record<string, TrainingSession> = {};
@@ -846,6 +895,8 @@ export default function App() {
   const [previewDrill, setPreviewDrill] = useState<Drill | null>(null);
   const [editingDrill, setEditingDrill] = useState<Drill | null>(null);
   const [planIdToDelete, setPlanIdToDelete] = useState<string | null>(null);
+  const [showCreatePlanModal, setShowCreatePlanModal] = useState<boolean>(false);
+  const [newPlanNameInput, setNewPlanNameInput] = useState<string>('');
 
   // Player roster and evaluation state
   const [players, setPlayers] = useState<Player[]>(() => {
@@ -1048,29 +1099,14 @@ export default function App() {
   };
 
   const handleCreateSessionFromMatch = (newSession: TrainingSession) => {
-    // 1. Update sessions in state
-    setSessions(prev => ({
+    // 1. Update sessions & weeklyPlans in one atomic operation (also writes localStorage + pushes to cloud)
+    setSessions((prev: Record<string, TrainingSession>) => ({
       ...prev,
       [newSession.id]: newSession
     }));
 
-    // 2. Persist in weeklyPlans
-    setWeeklyPlans(prevPlans => {
-      return prevPlans.map(plan => {
-        if (plan.id === activePlan.id || plan.id === selectedWeeklyPlanId) {
-          const nextPlan: any = { ...plan };
-          nextPlan.sessions = {
-            ...(nextPlan.sessions || {}),
-            [newSession.id]: newSession
-          };
-          nextPlan[newSession.id] = newSession;
-          return nextPlan;
-        }
-        return plan;
-      });
-    });
-
-    // 3. Select this new session and switch to planner view
+    // 2. Select this new session and switch to planner view
+    userSelectedSessionRef.current = true;
     setSelectedSessionId(newSession.id);
     setShowMatchModal(false);
     setShowJuniorStatsModal(false);
@@ -1079,7 +1115,25 @@ export default function App() {
   };
 
   const handleGeneratePlanFromJuniorStats = (match: MatchAnnotation) => {
-    // Structured 75-minute session directly resolving the match's diagnosis
+    const ts = match.teamStats;
+    const ps = match.playerStats || [];
+    const hasTeamTurnovers = ts && (ts.lostPasses !== undefined || ts.otherTurnovers !== undefined);
+    const turnovers = hasTeamTurnovers
+      ? (ts?.lostPasses ?? 0) + (ts?.otherTurnovers ?? 0)
+      : ps.reduce((sum, p) => sum + (p.turnovers ?? 0), 0);
+    const defReb = ts?.defRebounds !== undefined
+      ? ts.defRebounds
+      : ps.reduce((sum, p) => sum + (p.defRebounds ?? 0), 0);
+    const ftMade = ts?.ftMade !== undefined
+      ? ts.ftMade
+      : ps.reduce((sum, p) => sum + (p.ftMade ?? 0), 0);
+    const ftMissed = ts?.ftMissed ?? 0;
+    const ftAtt = (ts?.ftMade !== undefined || ts?.ftMissed !== undefined)
+      ? ftMade + ftMissed
+      : ps.reduce((sum, p) => sum + (p.ftAttempted ?? 0), 0);
+    const ftPct = ftAtt > 0 ? Math.round((ftMade / ftAtt) * 100) : 0;
+
+    // Structured 75-minute session directly resolving the match's real diagnosis
     const sessionDrills: { drillId: string; duration: number; notes: string }[] = [
       {
         drillId: 'drill-rueda-11',
@@ -1089,17 +1143,17 @@ export default function App() {
       {
         drillId: 'drill-press-break',
         duration: 18,
-        notes: "Solució directa a les 18 pèrdues de pilota: sortida de pressió 1-2-1-1 a tota pista amb 3 línies de passada i desmarcatge en flaix al centre."
+        notes: `Solució directa a les ${turnovers} pèrdues de pilota: sortida de pressió 1-2-1-1 a tota pista amb 3 línies de passada i desmarcatge en flaix al centre.`
       },
       {
         drillId: 'drill-defensa-shell',
         duration: 17,
-        notes: "Correcció del rebot defensiu i ajudes: tancar rebot col·lectiu (box-out) i comunicació defensiva per evitar segones opcions del rival."
+        notes: `Correcció del rebot defensiu (${defReb} reb. def.) i ajudes: tancar rebot col·lectiu (box-out) i comunicació defensiva per evitar segones opcions.`
       },
       {
         drillId: 'drill-pnr-def',
         duration: 8,
-        notes: "Millora del 55% en tirs lliures (11/20): sèries de tirs lliures sota situació de pressió i fatiga competitiva."
+        notes: `Millora del ${ftPct}% en tirs lliures (${ftMade}/${ftAtt}): sèries de tirs lliures sota situació de pressió i fatiga competitiva.`
       },
       {
         drillId: 'drill-junior-transicion-3x2',
@@ -1115,13 +1169,13 @@ export default function App() {
 
     const totalDur = sessionDrills.reduce((acc, d) => acc + d.duration, 0);
     const newSessionId = `sess-post-match-${Date.now()}`;
-    const oppName = match.opponent || 'CB Manresa Júnior A';
+    const oppName = match.opponent || 'Rival';
 
     const newSession: TrainingSession = {
       id: newSessionId,
       name: `⚡ Sessió Específica Post-Partit: ${oppName} (Sortida Pressió, Rebot Defensiu & Tirs Lliures)`,
       dayOfWeek: 'Dimecres',
-      scheduledTime: '2026-10-28T20:00',
+      scheduledTime: getNextWednesdayIsoDate(),
       totalDuration: totalDur,
       drills: sessionDrills,
       team: 'junior_a'
@@ -1474,11 +1528,11 @@ export default function App() {
           }
         }
 
-        // Safely merge drills without ever dropping locally created or imported drills
-        const drillMap = new Map<string, Drill>();
-        (cloudData.drills || []).forEach(d => { if (d && d.id) drillMap.set(d.id, d); });
-        latestStateRef.current.drills.forEach(d => { if (d && d.id) drillMap.set(d.id, d); });
-        const mergedDrills = Array.from(drillMap.values());
+        // Safely merge drills without ever dropping locally created drills or restoring deleted ones
+        const mergedDrills = filterUserOnlyDrills([
+          ...(cloudData.drills || []),
+          ...latestStateRef.current.drills
+        ]);
 
         const cloudDrillCount = countTotalDrillsInWeeklyPlans(cloudData.weeklyPlans);
         const localDrillCount = countTotalDrillsInWeeklyPlans(latestStateRef.current.weeklyPlans);
@@ -1517,11 +1571,13 @@ export default function App() {
           });
         }
 
+        const normalizedProfile = cloudData.coachProfile ? normalizeCoachProfile(cloudData.coachProfile) : latestStateRef.current.coachProfile;
+
         // Keep current user navigation state (selectedTeam / selectedWeeklyPlanId / selectedSessionId)
         // intact during background refresh so active planning never jumps to another session.
         if (cloudData.completions) setCompletions(cloudData.completions);
         if (cloudData.favoriteDrillIds) setFavoriteDrillIds(cloudData.favoriteDrillIds);
-        if (cloudData.coachProfile) setCoachProfile(cloudData.coachProfile);
+        if (cloudData.coachProfile) setCoachProfile(normalizedProfile);
         if (cloudData.players && Array.isArray(cloudData.players) && cloudData.players.length > 0) setPlayers(cloudData.players);
         if (cloudData.sessionTemplates && Array.isArray(cloudData.sessionTemplates) && cloudData.sessionTemplates.length > 0) setSessionTemplates(cloudData.sessionTemplates);
         if (cloudData.baremosConfig && Array.isArray(cloudData.baremosConfig) && cloudData.baremosConfig.length > 0) {
@@ -1548,7 +1604,7 @@ export default function App() {
           selectedSessionId: latestStateRef.current.selectedSessionId,
           completions: cloudData.completions,
           favoriteDrillIds: cloudData.favoriteDrillIds,
-          coachProfile: cloudData.coachProfile,
+          coachProfile: normalizedProfile,
           players: cloudData.players,
           sessionTemplates: cloudData.sessionTemplates,
           baremosConfig: cloudData.baremosConfig
@@ -1652,9 +1708,10 @@ export default function App() {
               setSelectedSessionId(startupSessionId);
             }
 
+            const startupProfile = cloudData.coachProfile ? normalizeCoachProfile(cloudData.coachProfile) : latestStateRef.current.coachProfile;
             if (cloudData.completions) setCompletions(cloudData.completions);
             if (cloudData.favoriteDrillIds) setFavoriteDrillIds(cloudData.favoriteDrillIds);
-            if (cloudData.coachProfile) setCoachProfile(cloudData.coachProfile);
+            if (cloudData.coachProfile) setCoachProfile(startupProfile);
             if (cloudData.players && Array.isArray(cloudData.players) && cloudData.players.length > 0) setPlayers(cloudData.players);
             if (cloudData.sessionTemplates && Array.isArray(cloudData.sessionTemplates) && cloudData.sessionTemplates.length > 0) setSessionTemplates(cloudData.sessionTemplates);
             if (cloudData.baremosConfig && Array.isArray(cloudData.baremosConfig) && cloudData.baremosConfig.length > 0) {
@@ -1678,7 +1735,7 @@ export default function App() {
               selectedSessionId: startupSessionId,
               completions: cloudData.completions,
               favoriteDrillIds: cloudData.favoriteDrillIds,
-              coachProfile: cloudData.coachProfile,
+              coachProfile: startupProfile,
               players: cloudData.players,
               sessionTemplates: cloudData.sessionTemplates,
               baremosConfig: cloudData.baremosConfig
@@ -1955,6 +2012,7 @@ export default function App() {
         }
       }
 
+      const snapProfile = cloudData.coachProfile ? normalizeCoachProfile(cloudData.coachProfile) : latestStateRef.current.coachProfile;
       // Do NOT override selectedWeeklyPlanId or selectedSessionId from background snapshots while the user is actively planning
       if (cloudData.completions) {
         setCompletions(cloudData.completions);
@@ -1963,7 +2021,7 @@ export default function App() {
         setFavoriteDrillIds(cloudData.favoriteDrillIds);
       }
       if (cloudData.coachProfile) {
-        setCoachProfile(cloudData.coachProfile);
+        setCoachProfile(snapProfile);
       }
       if (cloudData.players && Array.isArray(cloudData.players) && cloudData.players.length > 0) {
         setPlayers(cloudData.players);
@@ -1995,7 +2053,7 @@ export default function App() {
         selectedSessionId: latestStateRef.current.selectedSessionId,
         completions: cloudData.completions,
         favoriteDrillIds: cloudData.favoriteDrillIds,
-        coachProfile: cloudData.coachProfile,
+        coachProfile: snapProfile,
         players: cloudData.players,
         sessionTemplates: cloudData.sessionTemplates,
         baremosConfig: cloudData.baremosConfig
@@ -2022,11 +2080,13 @@ export default function App() {
     // 1. Request notifications permission gracefully on load
     if (typeof window !== 'undefined' && 'Notification' in window) {
       if (Notification.permission === 'default') {
-        Notification.requestPermission().then(permission => {
-          if (permission === 'granted') {
-            console.log('Notificacions d’entrenament activades pel sistema.');
-          }
-        });
+        try {
+          Notification.requestPermission().then(permission => {
+            if (permission === 'granted') {
+              console.log('Notificacions d’entrenament activades pel sistema.');
+            }
+          }).catch(() => {});
+        } catch (e) {}
       }
     }
 
@@ -2035,30 +2095,52 @@ export default function App() {
 
     // 3. Polling check every 12 seconds
     const interval = setInterval(() => {
-      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') return;
 
       const now = new Date();
 
       weeklyPlans.forEach(plan => {
-        const keys: (keyof WeeklyPlan)[] = ['dia1', 'dia2', 'dia3', 'dia4', 'dia5', 'dia6', 'dia7', 'dia8'];
-        keys.forEach(key => {
-          const session = plan[key] as TrainingSession | undefined;
+        const planSessions: TrainingSession[] = [];
+        const seenIds = new Set<string>();
+
+        if (plan.sessions && typeof plan.sessions === 'object') {
+          Object.values(plan.sessions).forEach(s => {
+            const sess = s as Partial<TrainingSession> | undefined;
+            if (sess && typeof sess === 'object' && typeof sess.id === 'string' && !seenIds.has(sess.id)) {
+              seenIds.add(sess.id);
+              planSessions.push(sess as TrainingSession);
+            }
+          });
+        }
+        Object.entries(plan).forEach(([k, v]) => {
+          if ((k.startsWith('dia') || k.startsWith('sess-')) && v && typeof v === 'object') {
+            const sessObj = v as Partial<TrainingSession>;
+            if (typeof sessObj.id === 'string' && !seenIds.has(sessObj.id)) {
+              seenIds.add(sessObj.id);
+              planSessions.push(sessObj as TrainingSession);
+            }
+          }
+        });
+
+        planSessions.forEach(session => {
           if (session && session.scheduledTime) {
             const schedDate = new Date(session.scheduledTime);
             const diffMs = schedDate.getTime() - now.getTime();
             const diffMins = diffMs / 1000 / 60;
 
-            // Trigger when exactly 9.5 to 10.5 minutes remain
+            // Trigger when exactly 9.0 to 10.5 minutes remain
             const alertKey = `${plan.id}-${session.id}-${session.scheduledTime}`;
             if (diffMins > 9.0 && diffMins <= 10.5 && !notifiedKeys.has(alertKey)) {
               notifiedKeys.add(alertKey);
 
-              // Dispatch Native System Notification
-              new Notification("🏀 Alerta d'Entrenament (Júnior A)!", {
-                body: `Falten 10 minuts per a l'inici de la sessió programada: "${session.name}". En marxa!`,
-                requireInteraction: true,
-                tag: alertKey
-              });
+              // Dispatch Native System Notification (safe against Android Chrome Illegal constructor)
+              try {
+                new Notification("🏀 Alerta d'Entrenament!", {
+                  body: `Falten 10 minuts per a l'inici de la sessió programada: "${session.name}". En marxa!`,
+                  requireInteraction: true,
+                  tag: alertKey
+                });
+              } catch (e) {}
 
               triggerToast(`🔔 Notificació enviada: Falten 10 minuts per "${session.name}"!`);
             }
@@ -2108,11 +2190,12 @@ export default function App() {
           setWeeklyPlans(finalWeeklyPlans);
         }
 
+        const loadedProfile = cloudData.coachProfile ? normalizeCoachProfile(cloudData.coachProfile) : latestStateRef.current.coachProfile;
         if (cloudData.selectedWeeklyPlanId) setSelectedWeeklyPlanId(cloudData.selectedWeeklyPlanId);
         if (cloudData.selectedSessionId) setSelectedSessionId(cloudData.selectedSessionId);
         if (cloudData.completions) setCompletions(cloudData.completions);
         if (cloudData.favoriteDrillIds) setFavoriteDrillIds(cloudData.favoriteDrillIds);
-        if (cloudData.coachProfile) setCoachProfile(cloudData.coachProfile);
+        if (cloudData.coachProfile) setCoachProfile(loadedProfile);
         if (cloudData.players && Array.isArray(cloudData.players)) setPlayers(cloudData.players);
         if (cloudData.sessionTemplates && Array.isArray(cloudData.sessionTemplates)) setSessionTemplates(cloudData.sessionTemplates);
         if (cloudData.baremosConfig && Array.isArray(cloudData.baremosConfig)) setBaremosConfig(cloudData.baremosConfig);
@@ -2137,7 +2220,7 @@ export default function App() {
           selectedSessionId: cloudData.selectedSessionId || latestStateRef.current.selectedSessionId,
           completions: cloudData.completions || latestStateRef.current.completions,
           favoriteDrillIds: cloudData.favoriteDrillIds || latestStateRef.current.favoriteDrillIds,
-          coachProfile: cloudData.coachProfile || latestStateRef.current.coachProfile,
+          coachProfile: loadedProfile,
           players: cloudData.players || latestStateRef.current.players,
           sessionTemplates: cloudData.sessionTemplates || latestStateRef.current.sessionTemplates,
           baremosConfig: cloudData.baremosConfig || latestStateRef.current.baremosConfig
@@ -2165,7 +2248,8 @@ export default function App() {
 
   // Restore backup state in one-click
   const handleRestoreDefaultSessions = () => {
-    const recoveredPlans = RECOVERED_WEEKLY_PLANS.map(sanitizeWeeklyPlan);
+    saveDeletedDrillIds(new Set());
+    const recoveredPlans = ensureAllTeamsPresent(RECOVERED_WEEKLY_PLANS.map(sanitizeWeeklyPlan));
     const mergedDrills = filterUserOnlyDrills(drills);
 
     setWeeklyPlans(recoveredPlans);
@@ -2241,15 +2325,13 @@ export default function App() {
       let mergedBaremos = baremosConfig;
 
       if (cloudData) {
-        // 2. Bidirectional Merge: Drills (Union of both lists by id)
-        const cloudDrills = cloudData.drills || [];
-        const uniqueLocalDrills = drills.filter(ld => !cloudDrills.some(cd => cd.id === ld.id));
-        mergedDrills = [...cloudDrills, ...uniqueLocalDrills];
+        // 2. Bidirectional Merge: Drills (respecting deleted drill IDs)
+        mergedDrills = filterUserOnlyDrills([...(cloudData.drills || []), ...drills]);
 
-        // 3. Bidirectional Merge: Weekly Plans
+        // 3. Bidirectional Merge: Weekly Plans (sanitized)
         const cloudPlans = cloudData.weeklyPlans || [];
         const uniqueLocalPlans = weeklyPlans.filter(lp => !cloudPlans.some(cp => cp.id === lp.id));
-        mergedPlans = [...cloudPlans, ...uniqueLocalPlans];
+        mergedPlans = ensureAllTeamsPresent([...cloudPlans, ...uniqueLocalPlans].map(sanitizeWeeklyPlan));
 
         // 4. Bidirectional Merge: Completions
         const cloudCompletions = cloudData.completions || [];
@@ -2261,7 +2343,7 @@ export default function App() {
         mergedFavs = Array.from(new Set([...cloudFavs, ...favoriteDrillIds]));
 
         // 6. Merge Coach Profile, Players, Templates and Baremos
-        mergedProfile = cloudData.coachProfile || coachProfile;
+        mergedProfile = normalizeCoachProfile(cloudData.coachProfile || coachProfile);
         mergedPlayers = (cloudData.players && cloudData.players.length > 0) ? cloudData.players : players;
         mergedTemplates = (cloudData.sessionTemplates && cloudData.sessionTemplates.length > 0) ? cloudData.sessionTemplates : sessionTemplates;
         mergedBaremos = (cloudData.baremosConfig && cloudData.baremosConfig.length > 0) ? cloudData.baremosConfig : baremosConfig;
@@ -2282,8 +2364,11 @@ export default function App() {
       });
 
       const savedTimeStr = await saveToCloud(syncCode, currentState);
-      
-      // 8. Update local state with the merged version
+      lastLocalModificationTimestamp.current = Date.now();
+      lastLocalModifiedIsoRef.current = savedTimeStr;
+      latestStateRef.current = currentState;
+
+      // 8. Update local state & localStorage with the merged version
       setDrills(mergedDrills);
       setWeeklyPlans(mergedPlans);
       setCompletions(mergedCompletions);
@@ -2296,6 +2381,13 @@ export default function App() {
       setLastSynced(new Date(savedTimeStr));
       lastSavedTimeStrRef.current = savedTimeStr;
       lastSavedDataJsonRef.current = JSON.stringify(currentState);
+      try {
+        const persistedStr = JSON.stringify({ ...currentState, updatedAt: savedTimeStr });
+        localStorage.setItem(LOCAL_STORAGE_KEY, persistedStr);
+        if (countTotalDrillsInWeeklyPlans(mergedPlans) > 0) {
+          localStorage.setItem('basket_planner_permanent_backup', persistedStr);
+        }
+      } catch (e) {}
       setSyncError(null);
       
       triggerToast('🔄 Sincronització completada amb èxit! Dades fusionades.');
@@ -2358,7 +2450,8 @@ export default function App() {
               // Fetch short shared session from server
               fetch(`/api/get-shared-session?code=${codeOrBase64}`)
                 .then(r => {
-                  if (!r.ok) {
+                  const ct = r.headers.get('content-type') || '';
+                  if (!r.ok || !ct.includes('application/json')) {
                     throw new Error('Sessió no trobada');
                   }
                   return r.json();
@@ -2447,6 +2540,11 @@ export default function App() {
 
   // Manual Drill list manipulation operations
   const handleAddDrillToDatabase = (newDrill: Drill) => {
+    const deletedSet = getDeletedDrillIds();
+    if (deletedSet.has(newDrill.id)) {
+      deletedSet.delete(newDrill.id);
+      saveDeletedDrillIds(deletedSet);
+    }
     const updated = [newDrill, ...drills.filter(d => d.id !== newDrill.id)];
     setDrills(updated);
     syncStateToCloudImmediately({ drills: updated });
@@ -2458,63 +2556,98 @@ export default function App() {
     const updatedDrills = drills.map(d => d.id === updatedDrill.id ? updatedDrill : d);
     setDrills(updatedDrills);
 
-    // 2. Also update in any sessions containing this drill
-    setSessions(prev => {
-      let changed = false;
-      const updated: Record<string, TrainingSession> = {};
-      Object.keys(prev).forEach(key => {
-        const sess = prev[key];
+    // 2. Compute updated weeklyPlans synchronously to avoid double cloud writes
+    const currentPlans = latestStateRef.current.weeklyPlans || weeklyPlans;
+    let plansChanged = false;
+    const nextPlans = currentPlans.map(plan => {
+      if (plan.id !== activePlan.id && plan.id !== selectedWeeklyPlanId) return plan;
+      const nextPlan: any = { ...plan };
+      const nextDict: Record<string, TrainingSession> = { ...(nextPlan.sessions || {}) };
+      let planChanged = false;
+
+      Object.keys(nextDict).forEach(key => {
+        const sess = nextDict[key];
+        if (!sess || !Array.isArray(sess.drills)) return;
         let sessChanged = false;
-        const newDrills = (sess.drills || []).map(sd => {
+        const newDrills = sess.drills.map(sd => {
           if (sd.drillId === updatedDrill.id) {
             sessChanged = true;
-            return {
-              ...sd,
-              duration: updatedDrill.duration || sd.duration
-            };
+            return { ...sd, duration: updatedDrill.duration || sd.duration };
           }
           return sd;
         });
-
         if (sessChanged) {
-          changed = true;
-          updated[key] = {
+          planChanged = true;
+          const nextSess: TrainingSession = {
             ...sess,
             drills: newDrills,
             totalDuration: newDrills.reduce((acc, d) => acc + (d.duration || 10), 0)
           };
-        } else {
-          updated[key] = sess;
+          nextDict[key] = nextSess;
+          nextPlan[key] = nextSess;
         }
       });
-      return changed ? updated : prev;
+
+      if (planChanged) {
+        plansChanged = true;
+        nextPlan.sessions = nextDict;
+        return nextPlan as WeeklyPlan;
+      }
+      return plan;
     });
 
-    syncStateToCloudImmediately({ drills: updatedDrills });
+    if (plansChanged) {
+      setWeeklyPlans(nextPlans);
+    }
+    syncStateToCloudImmediately({ drills: updatedDrills, weeklyPlans: nextPlans });
     triggerToast(`✅ S'ha actualitzat "${updatedDrill.title}" a la biblioteca i sincronitzat amb el mòbil!`);
   };
 
   const handleDeleteDrillFromDatabase = (drillId: string) => {
-    // Delete from list
+    // Persist deleted drill ID so USER_CUSTOM_DRILLS / cloud snapshots do not resurrect it
+    const deletedSet = getDeletedDrillIds();
+    deletedSet.add(drillId);
+    saveDeletedDrillIds(deletedSet);
+
     const updatedDrills = drills.filter(d => d.id !== drillId);
     setDrills(updatedDrills);
-    // Remove references to this deleted drill from weekly schedules
-    const sanitizeSession = (sess: TrainingSession): TrainingSession => {
-      const filtered = sess.drills.filter(sd => sd.drillId !== drillId);
-      return {
-        ...sess,
-        drills: filtered,
-        totalDuration: filtered.reduce((acc, c) => acc + c.duration, 0)
+
+    // Compute updated weeklyPlans synchronously so we persist both drills & plans in a single cloud write
+    const currentPlans = latestStateRef.current.weeklyPlans || weeklyPlans;
+    const nextPlans = currentPlans.map(plan => {
+      const nextPlan: any = { ...plan };
+      const nextDict: Record<string, TrainingSession> = { ...(nextPlan.sessions || {}) };
+
+      const cleanSession = (sess: TrainingSession): TrainingSession => {
+        const filtered = (sess.drills || []).filter(sd => sd.drillId !== drillId);
+        return {
+          ...sess,
+          drills: filtered,
+          totalDuration: filtered.reduce((acc, c) => acc + c.duration, 0)
+        };
       };
-    };
-    setSessions(prev => {
-      const updated: Record<string, TrainingSession> = {};
-      Object.keys(prev).forEach(key => {
-        updated[key] = sanitizeSession(prev[key]);
+
+      Object.keys(nextDict).forEach(key => {
+        if (nextDict[key]) {
+          const cleaned = cleanSession(nextDict[key]);
+          nextDict[key] = cleaned;
+          nextPlan[key] = cleaned;
+        }
       });
-      return updated;
+      Object.keys(nextPlan).forEach(key => {
+        if ((key.startsWith('dia') || key.startsWith('sess-')) && nextPlan[key] && typeof nextPlan[key] === 'object' && !nextDict[key]) {
+          const cleaned = cleanSession(nextPlan[key] as TrainingSession);
+          nextDict[key] = cleaned;
+          nextPlan[key] = cleaned;
+        }
+      });
+
+      nextPlan.sessions = nextDict;
+      return nextPlan as WeeklyPlan;
     });
-    syncStateToCloudImmediately({ drills: updatedDrills });
+
+    setWeeklyPlans(nextPlans);
+    syncStateToCloudImmediately({ drills: updatedDrills, weeklyPlans: nextPlans });
     triggerToast(`🗑️ Exercici eliminat de la biblioteca.`);
   };
 
@@ -2525,9 +2658,15 @@ export default function App() {
 
   const handleCreateWeeklyPlan = () => {
     const teamLabel = selectedTeam === 'senior' ? 'Sènior' : 'Júnior A';
-    const name = prompt(`Introdueix el nom de la nova planificació per a l'equip ${teamLabel}:`, `Planificació ${teamLabel} ${teamPlans.length + 1}`);
+    setNewPlanNameInput(`Planificació ${teamLabel} ${teamPlans.length + 1}`);
+    setShowCreatePlanModal(true);
+  };
+
+  const confirmCreateWeeklyPlan = () => {
+    const name = newPlanNameInput.trim();
     if (!name) return;
-    
+    const teamLabel = selectedTeam === 'senior' ? 'Sènior' : 'Júnior A';
+
     const newPlan: WeeklyPlan = {
       id: `plan-${selectedTeam}-${Date.now()}`,
       name,
@@ -2544,10 +2683,11 @@ export default function App() {
       dia9: { id: 'dia9', name: `Sessió 9: Dimarts Setmana 5 (${name})`, dayOfWeek: 'Martes', totalDuration: 0, drills: [], team: selectedTeam },
       dia10: { id: 'dia10', name: `Sessió 10: Dijous Setmana 5 (${name})`, dayOfWeek: 'Jueves', totalDuration: 0, drills: [], team: selectedTeam },
     };
-    
+
     const updatedPlans = [...weeklyPlans, newPlan];
     setWeeklyPlans(updatedPlans);
     setSelectedWeeklyPlanId(newPlan.id);
+    setShowCreatePlanModal(false);
     syncStateToCloudImmediately({ weeklyPlans: updatedPlans, selectedWeeklyPlanId: newPlan.id });
     triggerToast(`S'ha creat la planificació "${name}" per a l'equip ${teamLabel} amb èxit!`);
   };
@@ -2590,13 +2730,15 @@ export default function App() {
   };
 
   const handleDuplicateSession = (sourceSessionId: string, targetSessionId: string) => {
-    let targetName = 'sessió';
+    const existingTarget = sessions[targetSessionId];
+    const targetName = existingTarget?.name ? existingTarget.name.split(':')[0] : formatSessionShortBadge(targetSessionId);
+
     setSessions(prev => {
       const sourceSession = prev[sourceSessionId];
       const targetSession = prev[targetSessionId];
       if (!sourceSession || !targetSession) return prev;
 
-      // Use a regex/split to retain target prefix structural details but copy source's actual content topic
+      // Retain target prefix structural details while copying source content topic
       let sourceTopic = "Còpia";
       const parts = sourceSession.name.split(' - ');
       if (parts.length > 1) {
@@ -2605,7 +2747,6 @@ export default function App() {
 
       const targetPrefix = targetSession.name.split(' - ')[0];
       const newName = `${targetPrefix} - ${sourceTopic}`;
-      targetName = targetSession.name.split(':')[0];
 
       const duplicatedSession: TrainingSession = {
         ...targetSession,
@@ -2621,11 +2762,13 @@ export default function App() {
     });
 
     // Automatically navigate/select target session to give visual feedback
+    userSelectedSessionRef.current = true;
     setSelectedSessionId(targetSessionId);
-    triggerToast(`🔄 Sessió duplicada correctament a la ${targetName}!`);
+    triggerToast(`🔄 Sessió duplicada correctament a ${targetName}!`);
   };
 
   const handleDeleteSession = (sessionId: string) => {
+    const nextSelectedId = selectedSessionId === sessionId ? 'dia1' : selectedSessionId;
     setWeeklyPlans(prevPlans => {
       const updated = prevPlans.map(plan => {
         if (plan.id === activePlan.id || plan.id === selectedWeeklyPlanId) {
@@ -2653,7 +2796,34 @@ export default function App() {
         }
         return plan;
       });
+
       lastLocalModificationTimestamp.current = Date.now();
+      try {
+        const nowIso = new Date().toISOString();
+        lastLocalModifiedIsoRef.current = nowIso;
+        const normalized = buildNormalizedState({
+          weeklyPlans: updated,
+          selectedSessionId: nextSelectedId
+        });
+        latestStateRef.current = normalized;
+        lastSavedDataJsonRef.current = JSON.stringify(normalized);
+        const stateStr = JSON.stringify({ ...normalized, updatedAt: nowIso });
+        localStorage.setItem(LOCAL_STORAGE_KEY, stateStr);
+        if (countTotalDrillsInWeeklyPlans(updated) > 0) {
+          localStorage.setItem('basket_planner_permanent_backup', stateStr);
+        }
+        if (syncCode) {
+          saveToCloud(syncCode, normalized).then(savedTime => {
+            setLastSynced(new Date(savedTime));
+            lastSavedTimeStrRef.current = savedTime;
+            setSyncError(null);
+          }).catch(err => {
+            lastSavedDataJsonRef.current = null;
+            setSyncError(err?.message || String(err));
+          });
+        }
+      } catch (e) {}
+
       return updated;
     });
 
@@ -2793,6 +2963,7 @@ export default function App() {
 
     const firstCreatedId = Object.keys(newSessionsMap)[0];
     if (firstCreatedId) {
+      userSelectedSessionRef.current = true;
       setSelectedSessionId(firstCreatedId);
     }
     triggerToast(`🏀 S'han programat ${createdCount} entrenaments per a ${monthDef.name}!`);
@@ -2829,9 +3000,15 @@ export default function App() {
             return;
           }
 
-          // 1. Process and merge drills safely
+          // 1. Process and merge drills safely (allowing imported drills back from deletion)
           let mergedDrills = [...drills];
           if (parsed.drills && Array.isArray(parsed.drills)) {
+            const deletedSet = getDeletedDrillIds();
+            parsed.drills.forEach((d: Drill) => {
+              if (d && d.id) deletedSet.delete(d.id);
+            });
+            saveDeletedDrillIds(deletedSet);
+
             const drillMap = new Map<string, Drill>();
             // Base library
             drills.forEach(d => { if (d && d.id) drillMap.set(d.id, d); });
@@ -2861,6 +3038,7 @@ export default function App() {
           setSelectedWeeklyPlanId(targetPlanId);
 
           // 4. Other state fields
+          const importedProfile = parsed.coachProfile ? normalizeCoachProfile(parsed.coachProfile) : coachProfile;
           if (parsed.players && Array.isArray(parsed.players) && parsed.players.length > 0) {
             setPlayers(parsed.players);
           }
@@ -2871,7 +3049,7 @@ export default function App() {
             setBaremosConfig(parsed.baremosConfig);
           }
           if (parsed.coachProfile) {
-            setCoachProfile(parsed.coachProfile);
+            setCoachProfile(importedProfile);
           }
           if (parsed.favoriteDrillIds && Array.isArray(parsed.favoriteDrillIds)) {
             setFavoriteDrillIds(parsed.favoriteDrillIds);
@@ -2892,6 +3070,7 @@ export default function App() {
             });
           }
           const targetSessionId = parsed.selectedSessionId || findSessionForTodayOrClosest(planSessionsMap);
+          userSelectedSessionRef.current = true;
           setSelectedSessionId(targetSessionId);
 
           // 6. Synchronous state update & snapshot persistence
@@ -2904,7 +3083,7 @@ export default function App() {
             selectedSessionId: targetSessionId,
             completions: parsed.completions || completions,
             favoriteDrillIds: parsed.favoriteDrillIds || favoriteDrillIds,
-            coachProfile: parsed.coachProfile || coachProfile,
+            coachProfile: importedProfile,
             players: (parsed.players && parsed.players.length > 0) ? parsed.players : players,
             sessionTemplates: parsed.sessionTemplates || sessionTemplates,
             baremosConfig: parsed.baremosConfig || baremosConfig,
@@ -3351,6 +3530,17 @@ export default function App() {
 
                   <button
                     type="button"
+                    id="btn-calendar-roster"
+                    onClick={() => setShowPlayerRosterModal(true)}
+                    className="py-1.5 px-3 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-extrabold rounded-md text-[10px] uppercase tracking-wider flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+                    title="Gestionar plantilla de jugadors i barems"
+                  >
+                    <Users size={13} />
+                    <span>Plantilla ({players.length})</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setIsCalendarExpanded(!isCalendarExpanded)}
                     className="py-1.5 px-3 border border-slate-200 hover:bg-slate-50 rounded-md text-[10px] font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5 transition cursor-pointer"
                   >
@@ -3361,13 +3551,13 @@ export default function App() {
 
               {/* Integrated Active Session Selector Strip */}
               <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 bg-slate-50/90 border border-slate-200 p-2.5 rounded-lg">
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="text-[10px] uppercase font-mono font-black text-slate-500 px-1 select-none flex items-center gap-1">
+                <div className="flex items-center gap-2 shrink-0 min-w-0 max-w-full">
+                  <span className="text-[10px] uppercase font-mono font-black text-slate-500 px-1 select-none flex items-center gap-1 shrink-0">
                     <span className="w-2 h-2 rounded-full bg-orange-500 animate-pulse"></span>
                     Sessió Activa:
                   </span>
-                  <span className="text-xs font-black text-orange-700 font-mono bg-orange-100/90 px-2.5 py-1 rounded border border-orange-200/80 shadow-2xs">
-                    S{selectedSessionId.replace('dia', '')} · {sessions[selectedSessionId]?.name || `Setm. ${Math.ceil(parseInt(selectedSessionId.replace('dia','')) / 2)}`}
+                  <span className="text-xs font-black text-orange-700 font-mono bg-orange-100/90 px-2.5 py-1 rounded border border-orange-200/80 shadow-2xs truncate">
+                    {formatSessionShortBadge(selectedSessionId)} · {sessions[selectedSessionId]?.name || (selectedSessionId.match(/^dia(\d+)$/i) ? `Setm. ${Math.ceil(parseInt(selectedSessionId.replace('dia', ''), 10) / 2)}` : 'Sessió Especial')}
                   </span>
                 </div>
 
@@ -3380,14 +3570,17 @@ export default function App() {
                       }
                       if (a.scheduledTime && !b.scheduledTime) return -1;
                       if (!a.scheduledTime && b.scheduledTime) return 1;
-                      const aNum = parseInt(a.id.replace('dia', ''), 10) || 0;
-                      const bNum = parseInt(b.id.replace('dia', ''), 10) || 0;
-                      return aNum - bNum;
+                      const ma = a.id.match(/^dia(\d+)$/i);
+                      const mb = b.id.match(/^dia(\d+)$/i);
+                      if (ma && mb) return parseInt(ma[1], 10) - parseInt(mb[1], 10);
+                      if (ma) return -1;
+                      if (mb) return 1;
+                      return a.id.localeCompare(b.id);
                     })
                     .map((itemSession) => {
                       const isScheduled = !!itemSession?.scheduledTime;
                       const isSelected = selectedSessionId === itemSession.id;
-                      const sessNum = itemSession.id.replace('dia', '');
+                      const sessBadge = formatSessionShortBadge(itemSession.id);
                       
                       let dateBadge = 'Pendent';
                       if (itemSession.scheduledTime) {
@@ -3415,7 +3608,7 @@ export default function App() {
                           title={`${itemSession.name} - ${isScheduled ? `Planificada pel ${itemSession.scheduledTime}` : 'Sense data programada'}`}
                         >
                           <div className="flex items-center justify-center gap-1">
-                            <span>S{sessNum}</span>
+                            <span>{sessBadge}</span>
                             {isScheduled && (
                               <span 
                                 className={`w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-emerald-200' : 'bg-emerald-500'}`} 
@@ -3630,6 +3823,7 @@ export default function App() {
                                 }
                                 const todaySessId = findSessionForTodayOrClosest(sessions);
                                 if (todaySessId) {
+                                  userSelectedSessionRef.current = true;
                                   setSelectedSessionId(todaySessId);
                                 }
                                 triggerToast('📅 Calendari i sessió centrats al dia d’avui!');
@@ -3696,7 +3890,7 @@ export default function App() {
                             if (session) {
                               const isSelected = selectedSessionId === session.id;
                               const isCompleted = completions.some(c => c.planId === activePlan.id && c.sessionId === session.id);
-                              const sessionNum = session.id.replace('dia', '');
+                              const sessionBadge = formatSessionShortBadge(session.id);
                               
                               bgStyle = isSelected 
                                 ? "bg-orange-500 text-white shadow-xs relative scale-[1.01] z-5" 
@@ -3709,7 +3903,7 @@ export default function App() {
                                 <div className="mt-0.5 flex flex-col items-center gap-0.5">
                                   <div className="flex items-center gap-1">
                                     <span className={`text-[7px] uppercase tracking-tight font-black px-1 py-0.5 rounded ${isSelected ? 'bg-orange-750 text-white' : 'bg-orange-200 text-orange-900'}`}>
-                                      🏀 S{sessionNum}
+                                      🏀 {sessionBadge}
                                     </span>
                                     {isCompleted && (
                                       <span className="text-[8px] font-bold text-emerald-600" title="Sessió completada">✓</span>
@@ -4238,6 +4432,44 @@ export default function App() {
         );
       })()}
 
+      {/* FLOATING CREATE PLAN MODAL */}
+      {showCreatePlanModal && (
+        <div id="create-plan-modal-backdrop" className="fixed inset-0 bg-slate-950/70 flex items-center justify-center p-4 z-50 backdrop-blur-xs select-none">
+          <div className="bg-white border-2 border-slate-200 rounded-3xl shadow-2xl p-6 max-w-sm w-full relative space-y-4 animate-in fade-in zoom-in duration-150">
+            <h3 className="text-base font-black text-slate-800 uppercase tracking-wider text-center">Nova Planificació</h3>
+            <p className="text-xs text-slate-500 font-medium text-center">
+              Introdueix el nom de la nova planificació per a l'equip {selectedTeam === 'senior' ? 'Sènior' : 'Júnior A'}:
+            </p>
+            <input
+              type="text"
+              value={newPlanNameInput}
+              onChange={(e) => setNewPlanNameInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') confirmCreateWeeklyPlan();
+              }}
+              className="w-full px-3 py-2 text-sm font-bold text-slate-800 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-orange-500"
+              autoFocus
+            />
+            <div className="flex items-center gap-3 justify-center pt-1">
+              <button
+                type="button"
+                onClick={confirmCreateWeeklyPlan}
+                className="flex-1 px-4 py-2.5 bg-orange-600 hover:bg-orange-700 active:scale-95 text-white rounded-xl text-xs font-black uppercase tracking-wider transition cursor-pointer shadow-xs"
+              >
+                Crear Pla
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCreatePlanModal(false)}
+                className="flex-1 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 rounded-xl text-xs font-black uppercase tracking-wider transition cursor-pointer"
+              >
+                Cancel·lar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* FLOATING RETRO DYNAMIC TOAST ALERTS */}
       {toastMessage && (
         <div className="fixed bottom-6 right-6 z-50 bg-slate-900 border border-slate-750 text-white rounded-none px-4 py-3 shadow-2xl flex items-center gap-3 max-w-sm animate-bounce" style={{ borderLeft: '4px solid #f97316' }}>
@@ -4350,6 +4582,19 @@ export default function App() {
           triggerToast={triggerToast}
         />
       )}
+
+      {/* PLAYER ROSTER & BAREMOS MODAL */}
+      <PlayerRosterModal
+        isOpen={showPlayerRosterModal}
+        onClose={() => setShowPlayerRosterModal(false)}
+        players={players}
+        onAddPlayer={handleAddPlayer}
+        onUpdatePlayer={handleUpdatePlayer}
+        onDeletePlayer={handleDeletePlayer}
+        baremosConfig={baremosConfig}
+        onUpdateBaremosConfig={setBaremosConfig}
+        triggerToast={triggerToast}
+      />
 
       {/* FOOTER GENERAL BRANDING CREDITS */}
       <footer id="general-foot-tag" className="bg-slate-900 border-t border-slate-800 py-3.5 text-center text-xs text-slate-500 shrink-0">

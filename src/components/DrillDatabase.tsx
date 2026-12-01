@@ -43,13 +43,15 @@ export const CALENDAR_SESSION_METADATA: Record<string, { label: string; dateStr:
 export function formatSessionOptionName(sessId: string, sess?: Partial<TrainingSession>): { title: string; subtitle: string } {
   const meta = CALENDAR_SESSION_METADATA[sessId];
   const sessName = sess?.name?.trim();
+  const isDia = /^dia(\d+)$/i.test(sessId);
+  const prefix = isDia
+    ? `Sessió ${sessId.replace(/^dia/i, '')}`
+    : (sessId.startsWith('sess-post-match') ? 'Post-Partit' : 'Sessió Extra');
 
   // If the session object already has a descriptive name or custom title, prioritize it!
   if (sessName) {
-    const num = sessId.replace('dia', '');
-    const prefix = `Sessió ${num}`;
     const displayTitle = sessName.startsWith(prefix) ? sessName : `${prefix}: ${sessName}`;
-    const day = sess.dayOfWeek || meta?.dayOfWeek || 'Entrenament';
+    const day = sess?.dayOfWeek || meta?.dayOfWeek || 'Entrenament';
     const date = meta?.dateStr ? ` • ${meta.dateStr}` : '';
     return {
       title: displayTitle,
@@ -59,13 +61,13 @@ export function formatSessionOptionName(sessId: string, sess?: Partial<TrainingS
 
   if (!meta) {
     return {
-      title: sess?.name || `Sessió ${sessId.replace('dia', '')}`,
+      title: sess?.name || prefix,
       subtitle: sess?.dayOfWeek || 'Entrenament'
     };
   }
 
   return {
-    title: `Sessió ${sessId.replace('dia', '')}: ${meta.dateStr} - ${meta.defaultTitle}`,
+    title: `${prefix}: ${meta.dateStr} - ${meta.defaultTitle}`,
     subtitle: `${meta.dayOfWeek} • ${meta.dateStr}`
   };
 }
@@ -447,7 +449,14 @@ export default function DrillDatabase({
               </span>
               
               {allSessions ? (
-                Object.entries(allSessions).map(([sessId, sess]) => {
+                Object.entries(allSessions)
+                  .sort(([idA], [idB]) => {
+                    const numA = /^dia(\d+)$/i.test(idA) ? parseInt(idA.replace(/^dia/i, ''), 10) : 9999;
+                    const numB = /^dia(\d+)$/i.test(idB) ? parseInt(idB.replace(/^dia/i, ''), 10) : 9999;
+                    if (numA !== numB) return numA - numB;
+                    return idA.localeCompare(idB);
+                  })
+                  .map(([sessId, sess]) => {
                   const isSelected = sessId === sessionTargetId;
                   const isCurrentActiveGlobal = sessId === selectedSessionId;
                   const drillCount = sess.drills?.length || 0;

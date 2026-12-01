@@ -252,7 +252,12 @@ export async function saveToCloud(syncCode: string, data: Omit<SyncData, 'update
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ syncCode: cleanCode, data: fullCompactData })
         });
-        return resp.ok;
+        const contentType = resp.headers.get('content-type') || '';
+        if (!resp.ok || !contentType.includes('application/json')) {
+          return false;
+        }
+        const resJson = await resp.json().catch(() => null);
+        return Boolean(resJson?.success);
       } catch {
         return false;
       }
@@ -318,7 +323,8 @@ export async function loadFromCloud(syncCode: string): Promise<SyncData | null> 
   // 2. Fallback to server API
   try {
     const resp = await fetch(`/api/sync-state?code=${encodeURIComponent(cleanCode)}`);
-    if (resp.ok) {
+    const contentType = resp.headers.get('content-type') || '';
+    if (resp.ok && contentType.includes('application/json')) {
       const resJson = await resp.json();
       if (resJson && resJson.data) {
         return resJson.data as SyncData;
@@ -452,13 +458,19 @@ export async function saveMatchStatsToCloud(match: MatchAnnotation, channelCode:
   })();
 
   // Server backup write
+  let serverOk = false;
   const serverPromise = (async () => {
     try {
-      await fetch('/api/sync-match', {
+      const resp = await fetch('/api/sync-match', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ channelCode: cleanCode, match: sanitized })
       });
+      const contentType = resp.headers.get('content-type') || '';
+      if (resp.ok && contentType.includes('application/json')) {
+        const json = await resp.json().catch(() => null);
+        serverOk = Boolean(json?.success);
+      }
     } catch (err) {
       console.warn('[MatchStatsSync] Server backup write failed:', err);
     }
@@ -491,7 +503,8 @@ export async function loadMatchStatsFromCloud(channelCode: string = DEFAULT_STAT
   // 2. Try Server API
   try {
     const resp = await fetch(`/api/sync-match?channelCode=${encodeURIComponent(cleanCode)}`);
-    if (resp.ok) {
+    const contentType = resp.headers.get('content-type') || '';
+    if (resp.ok && contentType.includes('application/json')) {
       const json = await resp.json();
       if (json && Array.isArray(json.matches)) {
         return json.matches.map(sanitizeMatchData);

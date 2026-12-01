@@ -74,8 +74,6 @@ export default function JuniorStatsModal({
   statsChannelCode = DEFAULT_STATS_SYNC_CODE,
   onManualRefreshStats
 }: JuniorStatsModalProps) {
-  if (!isOpen) return null;
-
   const [copiedLink, setCopiedLink] = useState(false);
   const [selectedSubTab, setSelectedSubTab] = useState<'overview' | 'players' | 'matches'>('overview');
   const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
@@ -179,33 +177,35 @@ export default function JuniorStatsModal({
     ? juniorMatches.find(m => (m.id === selectedMatchId || m.dateIndex?.toString() === selectedMatchId))
     : (juniorMatches[0] || juniorMatches.find(m => m.opponent?.toLowerCase().includes('manresa')));
 
-  const ts = referenceMatch?.teamStats || {
-    fg2Made: 19,
-    fg2Missed: 23,
-    fg3Made: 5,
-    fg3Missed: 13,
-    ftMade: 11,
-    ftMissed: 9,
-    offRebounds: 8,
-    defRebounds: 22,
-    lostPasses: 18,
-    steals: 7,
-    fouls: 19,
-    blocks: 3
-  };
+  const ts = referenceMatch
+    ? (referenceMatch.teamStats || {})
+    : {
+        fg2Made: 19,
+        fg2Missed: 23,
+        fg3Made: 5,
+        fg3Missed: 13,
+        ftMade: 11,
+        ftMissed: 9,
+        offRebounds: 8,
+        defRebounds: 22,
+        lostPasses: 18,
+        steals: 7,
+        fouls: 19,
+        blocks: 3
+      };
 
   const ourScore = referenceMatch?.ourScore !== undefined ? Number(referenceMatch.ourScore) : 64;
   const oppScore = referenceMatch?.opponentScore !== undefined ? Number(referenceMatch.opponentScore) : 68;
   const oppName = referenceMatch?.opponent || 'CB Manresa Júnior A';
 
   const fg2Tot = (ts.fg2Made || 0) + (ts.fg2Missed || 0);
-  const fg2Pct = fg2Tot > 0 ? Math.round(((ts.fg2Made || 0) / fg2Tot) * 100) : 45;
+  const fg2Pct = fg2Tot > 0 ? Math.round(((ts.fg2Made || 0) / fg2Tot) * 100) : 0;
 
   const fg3Tot = (ts.fg3Made || 0) + (ts.fg3Missed || 0);
-  const fg3Pct = fg3Tot > 0 ? Math.round(((ts.fg3Made || 0) / fg3Tot) * 100) : 28;
+  const fg3Pct = fg3Tot > 0 ? Math.round(((ts.fg3Made || 0) / fg3Tot) * 100) : 0;
 
   const ftTot = (ts.ftMade || 0) + (ts.ftMissed || 0);
-  const ftPct = ftTot > 0 ? Math.round(((ts.ftMade || 0) / ftTot) * 100) : 55;
+  const ftPct = ftTot > 0 ? Math.round(((ts.ftMade || 0) / ftTot) * 100) : 0;
 
   const totalRebounds = (ts.offRebounds || 0) + (ts.defRebounds || 0);
   const turnovers = (ts.lostPasses || 0) + (ts.otherTurnovers || 0);
@@ -319,15 +319,18 @@ export default function JuniorStatsModal({
     }
   };
 
-  const handleTriggerSpecificPlan = () => {
-    if (referenceMatch && onGenerateSpecificPlan) {
-      onGenerateSpecificPlan(referenceMatch);
+  const handleTriggerSpecificPlan = (matchOverride?: MatchAnnotation) => {
+    const targetMatch = matchOverride || referenceMatch;
+    if (targetMatch && onGenerateSpecificPlan) {
+      onGenerateSpecificPlan(targetMatch);
       onClose();
     } else {
       if (triggerToast) triggerToast("⚡ Sessió específica generada correctament!");
       onClose();
     }
   };
+
+  if (!isOpen) return null;
 
   return (
     <div id="modal-junior-stats" className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/80 backdrop-blur-xs select-none">
@@ -579,7 +582,7 @@ export default function JuniorStatsModal({
 
                   <button
                     type="button"
-                    onClick={handleTriggerSpecificPlan}
+                    onClick={() => handleTriggerSpecificPlan()}
                     className="px-5 py-3 bg-gradient-to-r from-amber-600 via-orange-600 to-amber-600 hover:from-amber-500 hover:to-orange-500 active:scale-95 text-white font-black text-xs uppercase tracking-wider rounded-2xl shadow-xl transition flex items-center justify-center gap-2 cursor-pointer shrink-0 border border-amber-400/40"
                   >
                     <Zap size={16} className="fill-white" />
@@ -593,15 +596,17 @@ export default function JuniorStatsModal({
                     <div className="flex items-center justify-between">
                       <span className="text-rose-400 font-black text-xs uppercase flex items-center gap-1">
                         <AlertTriangle size={13} />
-                        <span>18 Pèrdues de pilota</span>
+                        <span>{turnovers} Pèrdues de pilota</span>
                       </span>
-                      <span className="text-[10px] font-mono bg-rose-950 text-rose-300 px-1.5 py-0.2 rounded font-bold">Crític</span>
+                      <span className="text-[10px] font-mono bg-rose-950 text-rose-300 px-1.5 py-0.2 rounded font-bold">
+                        {turnovers >= 15 ? 'Crític' : turnovers >= 10 ? 'Vigilar' : 'Controlat'}
+                      </span>
                     </div>
                     <p className="text-[11px] text-slate-300 leading-snug">
-                      Massa errors davant la pressió 1-2-1-1 a tota pista.
+                      Gestió de pilota sota pressió a tota pista vs {oppName}.
                     </p>
                     <span className="text-[10px] text-amber-400 font-bold block pt-0.5">
-                      → Tarea: Salida de Presión 1-2-1-1 (18 min)
+                      → Tasca: Sortida de Pressió 1-2-1-1 (18 min)
                     </span>
                   </div>
 
@@ -609,15 +614,15 @@ export default function JuniorStatsModal({
                     <div className="flex items-center justify-between">
                       <span className="text-amber-400 font-black text-xs uppercase flex items-center gap-1">
                         <TrendingDown size={13} />
-                        <span>55% Tirs Lliures (11/20)</span>
+                        <span>{ftPct}% Tirs Lliures ({ts.ftMade || 0}/{ftTot})</span>
                       </span>
                       <span className="text-[10px] font-mono bg-amber-950 text-amber-300 px-1.5 py-0.2 rounded font-bold">Marge Millora</span>
                     </div>
                     <p className="text-[11px] text-slate-300 leading-snug">
-                      5 tirs lliures decisius fallats al tram final sota fatiga.
+                      {ts.ftMissed || 0} tirs lliures fallats en situació de fatiga.
                     </p>
                     <span className="text-[10px] text-amber-400 font-bold block pt-0.5">
-                      → Tarea: Tirs Lliures amb Fatiga (8 min)
+                      → Tasca: Tirs Lliures amb Fatiga (8 min)
                     </span>
                   </div>
 
@@ -625,15 +630,15 @@ export default function JuniorStatsModal({
                     <div className="flex items-center justify-between">
                       <span className="text-blue-400 font-black text-xs uppercase flex items-center gap-1">
                         <Shield size={13} />
-                        <span>Rebot Defensiu Feble</span>
+                        <span>Rebot ({ts.defRebounds || 0} Def / {ts.offRebounds || 0} Of)</span>
                       </span>
                       <span className="text-[10px] font-mono bg-blue-950 text-blue-300 px-1.5 py-0.2 rounded font-bold">Segones Opcions</span>
                     </div>
                     <p className="text-[11px] text-slate-300 leading-snug">
-                      14 rebots ofensius concedits al rival. Manca de box-out.
+                      Total de {totalRebounds} rebots capturats; tancament del rebot defensiu.
                     </p>
                     <span className="text-[10px] text-amber-400 font-bold block pt-0.5">
-                      → Tarea: Defensa Shell 4x4 Box Out (17 min)
+                      → Tasca: Defensa Shell 4x4 Box Out (17 min)
                     </span>
                   </div>
                 </div>
@@ -649,8 +654,18 @@ export default function JuniorStatsModal({
                     <span className="text-2xl font-black font-mono text-white block">
                       {ourScore} - {oppScore}
                     </span>
-                    <span className="text-[10px] font-bold text-rose-400 bg-rose-950/80 border border-rose-500/40 px-2 py-0.5 rounded inline-block mt-1">
-                      Derrota ajustada ({ourScore - oppScore})
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded inline-block mt-1 border ${
+                      ourScore > oppScore
+                        ? 'text-emerald-400 bg-emerald-950/80 border-emerald-500/40'
+                        : ourScore === oppScore
+                          ? 'text-amber-300 bg-amber-950/80 border-amber-500/40'
+                          : 'text-rose-400 bg-rose-950/80 border-rose-500/40'
+                    }`}>
+                      {ourScore > oppScore
+                        ? `Victòria (+${ourScore - oppScore})`
+                        : ourScore === oppScore
+                          ? 'Empat (0)'
+                          : `Derrota (${ourScore - oppScore})`}
                     </span>
                   </div>
                   <span className="text-[10px] text-slate-500 mt-2 block">vs {oppName}</span>
@@ -712,7 +727,7 @@ export default function JuniorStatsModal({
                   <div>
                     <span className="text-[10px] text-slate-400 uppercase font-bold block">Rebots Totals</span>
                     <span className="text-xl font-mono font-black text-amber-400 mt-0.5 block">{totalRebounds}</span>
-                    <span className="text-[10px] text-slate-500 font-mono">22 Def | 8 Of</span>
+                    <span className="text-[10px] text-slate-500 font-mono">{ts.defRebounds || 0} Def | {ts.offRebounds || 0} Of</span>
                   </div>
                   <BarChart3 size={22} className="text-amber-400/50" />
                 </div>
@@ -721,7 +736,7 @@ export default function JuniorStatsModal({
                   <div>
                     <span className="text-[10px] text-rose-400 uppercase font-bold block">Pèrdues Pilota</span>
                     <span className="text-xl font-mono font-black text-rose-400 mt-0.5 block">{turnovers}</span>
-                    <span className="text-[10px] text-rose-400/80 font-mono">11 a la 1a part</span>
+                    <span className="text-[10px] text-rose-400/80 font-mono">Control de pilota</span>
                   </div>
                   <AlertTriangle size={22} className="text-rose-400/50" />
                 </div>
@@ -729,7 +744,7 @@ export default function JuniorStatsModal({
                 <div className="bg-slate-950 p-3.5 rounded-2xl border border-slate-800 flex items-center justify-between">
                   <div>
                     <span className="text-[10px] text-emerald-400 uppercase font-bold block">Recuperacions</span>
-                    <span className="text-xl font-mono font-black text-emerald-400 mt-0.5 block">{ts.steals || 7}</span>
+                    <span className="text-xl font-mono font-black text-emerald-400 mt-0.5 block">{ts.steals ?? 0}</span>
                     <span className="text-[10px] text-slate-500 font-mono">Pressió alta</span>
                   </div>
                   <Shield size={22} className="text-emerald-400/50" />
@@ -738,8 +753,8 @@ export default function JuniorStatsModal({
                 <div className="bg-slate-950 p-3.5 rounded-2xl border border-slate-800 flex items-center justify-between">
                   <div>
                     <span className="text-[10px] text-slate-400 uppercase font-bold block">Faltes Comeses</span>
-                    <span className="text-xl font-mono font-black text-slate-300 mt-0.5 block">{ts.fouls || 19}</span>
-                    <span className="text-[10px] text-slate-500 font-mono">3 Taps</span>
+                    <span className="text-xl font-mono font-black text-slate-300 mt-0.5 block">{ts.fouls ?? 0}</span>
+                    <span className="text-[10px] text-slate-500 font-mono">{ts.blocks ?? 0} Taps</span>
                   </div>
                   <Flame size={22} className="text-orange-400/50" />
                 </div>
@@ -781,7 +796,7 @@ export default function JuniorStatsModal({
                 </div>
                 <button
                   type="button"
-                  onClick={handleTriggerSpecificPlan}
+                  onClick={() => handleTriggerSpecificPlan()}
                   className="px-3.5 py-1.5 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white font-black text-xs rounded-xl shadow transition flex items-center gap-1.5 cursor-pointer"
                 >
                   <Zap size={14} className="fill-white" />
@@ -845,20 +860,22 @@ export default function JuniorStatsModal({
                   <tfoot>
                     <tr className="border-t-2 border-slate-700 bg-slate-900/90 font-black text-white">
                       <td colSpan={2} className="py-2.5 px-2 uppercase font-sans text-xs">Totals Equip</td>
-                      <td className="py-2.5 px-1.5 text-center text-slate-400">200'</td>
+                      <td className="py-2.5 px-1.5 text-center text-slate-400">
+                        {playerStatsList.reduce((acc, p) => acc + (p.minutes || 0), 0) || 200}'
+                      </td>
                       <td className="py-2.5 px-1.5 text-center text-emerald-400 text-base">{ourScore}</td>
-                      <td className="py-2.5 px-1.5 text-center text-amber-400">{totalRebounds} ({ts.offRebounds}/{ts.defRebounds})</td>
+                      <td className="py-2.5 px-1.5 text-center text-amber-400">{totalRebounds} ({ts.offRebounds || 0}/{ts.defRebounds || 0})</td>
                       <td className="py-2.5 px-1.5 text-center text-blue-400">
                         {playerStatsList.reduce((acc, p) => acc + (p.assists || 0), 0)}
                       </td>
                       <td className="py-2.5 px-1.5 text-center text-rose-400 font-black text-sm">
                         {turnovers}
                       </td>
-                      <td className="py-2.5 px-1.5 text-center text-emerald-400">{ts.steals || 7}</td>
-                      <td className="py-2.5 px-1.5 text-center">{ts.fouls || 19}</td>
-                      <td className="py-2.5 px-1.5 text-center">{ts.fg2Made}/{fg2Tot}</td>
-                      <td className="py-2.5 px-1.5 text-center">{ts.fg3Made}/{fg3Tot}</td>
-                      <td className="py-2.5 px-1.5 text-center text-amber-400">{ts.ftMade}/{ftTot}</td>
+                      <td className="py-2.5 px-1.5 text-center text-emerald-400">{ts.steals ?? 0}</td>
+                      <td className="py-2.5 px-1.5 text-center">{ts.fouls ?? 0}</td>
+                      <td className="py-2.5 px-1.5 text-center">{ts.fg2Made || 0}/{fg2Tot}</td>
+                      <td className="py-2.5 px-1.5 text-center">{ts.fg3Made || 0}/{fg3Tot}</td>
+                      <td className="py-2.5 px-1.5 text-center text-amber-400">{ts.ftMade || 0}/{ftTot}</td>
                     </tr>
                   </tfoot>
                 </table>
@@ -935,7 +952,7 @@ export default function JuniorStatsModal({
                       <div className="flex items-center justify-between pt-2 border-t border-slate-900">
                         <button
                           type="button"
-                          onClick={() => handleTriggerSpecificPlan()}
+                          onClick={() => handleTriggerSpecificPlan(m)}
                           className="px-3 py-1.5 bg-gradient-to-r from-amber-600 to-orange-600 text-white font-bold text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer"
                         >
                           <Zap size={13} className="fill-white" />
@@ -944,7 +961,10 @@ export default function JuniorStatsModal({
 
                         <button
                           type="button"
-                          onClick={() => setSelectedSubTab('players')}
+                          onClick={() => {
+                            setSelectedMatchId(m.id || m.dateIndex?.toString() || null);
+                            setSelectedSubTab('players');
+                          }}
                           className="text-xs text-blue-400 hover:text-blue-300 font-bold flex items-center gap-1"
                         >
                           <span>Veure Box-Score</span>
@@ -970,7 +990,7 @@ export default function JuniorStatsModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={handleTriggerSpecificPlan}
+              onClick={() => handleTriggerSpecificPlan()}
               className="px-4 py-1.5 bg-amber-600 hover:bg-amber-500 text-white font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer"
             >
               <Zap size={13} className="fill-white" />

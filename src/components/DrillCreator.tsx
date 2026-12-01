@@ -52,6 +52,7 @@ export default function DrillCreator({
   // Custom Category State
   const [isCreatingCustomCategory, setIsCreatingCustomCategory] = useState(false);
   const [customCategoryName, setCustomCategoryName] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
 
   // Populate when editingDrill/initialDrill changes
   useEffect(() => {
@@ -106,9 +107,12 @@ export default function DrillCreator({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) {
-      alert('Si us plau, introdueix un títol per a l\'exercici');
+      const errMsg = "Si us plau, introdueix un títol per a l'exercici.";
+      setFormError(errMsg);
+      if (triggerToast) triggerToast(`⚠️ ${errMsg}`);
       return;
     }
+    setFormError(null);
 
     const cleanObjectives = objectivesString
       .split('\n')
@@ -319,7 +323,10 @@ export default function DrillCreator({
                 id="creator-title"
                 type="text"
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
+                onChange={(e) => {
+                  setTitle(e.target.value);
+                  if (formError) setFormError(null);
+                }}
                 placeholder="Ex: Contraatac continu 3 contra 2 amb retorn"
                 className="w-full px-3.5 py-2.5 border border-slate-300 rounded-sm text-sm focus:outline-none focus:ring-1 focus:ring-orange-500 font-bold text-slate-900"
                 required
@@ -482,6 +489,12 @@ export default function DrillCreator({
                 className="w-full px-3 py-2 border border-slate-300 rounded-sm text-sm focus:outline-none focus:ring-1 focus:ring-orange-500"
               />
             </div>
+
+            {formError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-sm text-xs font-bold text-rose-700">
+                ⚠️ {formError}
+              </div>
+            )}
 
             <button
               id="btn-save-creator-drill"

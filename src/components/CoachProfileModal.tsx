@@ -1,6 +1,9 @@
 import React, { useState, useRef } from 'react';
 import { X, Camera, Upload, User, Check } from 'lucide-react';
 import { CoachProfile } from '../lib/firebase';
+import defaultCoachAvatar from '../assets/images/coach_avatar_profile_1782414908020.jpg';
+
+const LEGACY_DEFAULT_AVATAR_PATH = '/src/assets/images/coach_avatar_profile_1782414908020.jpg';
 
 interface CoachProfileModalProps {
   profile: CoachProfile;
@@ -9,11 +12,12 @@ interface CoachProfileModalProps {
 }
 
 export default function CoachProfileModal({ profile, onSave, onClose }: CoachProfileModalProps) {
+  const normalizedInitialAvatar = profile.avatar === LEGACY_DEFAULT_AVATAR_PATH ? defaultCoachAvatar : (profile.avatar || defaultCoachAvatar);
   const [name, setName] = useState(profile.name);
   const [email, setEmail] = useState(profile.email);
   const [team, setTeam] = useState(profile.team);
   const [level, setLevel] = useState(profile.level);
-  const [avatar, setAvatar] = useState(profile.avatar);
+  const [avatar, setAvatar] = useState(normalizedInitialAvatar);
   const [dragActive, setDragActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -21,7 +25,7 @@ export default function CoachProfileModal({ profile, onSave, onClose }: CoachPro
 
   // Pre-configured elegant presets
   const presets = [
-    { name: 'Predeterminat', url: '/src/assets/images/coach_avatar_profile_1782414908020.jpg' },
+    { name: 'Predeterminat', url: defaultCoachAvatar },
     { name: 'Tàctic', url: 'https://images.unsplash.com/photo-1546519638-68e109498ffc?w=150&auto=format&fit=crop&q=60' },
     { name: 'Pista', url: 'https://images.unsplash.com/photo-1519766304817-4f37bda74a27?w=150&auto=format&fit=crop&q=60' }
   ];

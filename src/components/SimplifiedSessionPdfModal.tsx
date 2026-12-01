@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   X, 
   Printer, 
@@ -41,6 +41,11 @@ export const SimplifiedSessionPdfModal: React.FC<SimplifiedSessionPdfModalProps>
   const [copied, setCopied] = useState(false);
   const [courtObservations, setCourtObservations] = useState<string>('');
   const [isEditingObservations, setIsEditingObservations] = useState(false);
+
+  useEffect(() => {
+    setCourtObservations('');
+    setIsEditingObservations(false);
+  }, [session.id]);
 
   if (!isOpen) return null;
 
@@ -281,7 +286,7 @@ export const SimplifiedSessionPdfModal: React.FC<SimplifiedSessionPdfModalProps>
                   Cronologia i Continguts de l'Entrenament
                 </h3>
                 <span className="text-[10px] font-mono text-slate-500">
-                  Distribució pas a pas de 75 minuts
+                  Distribució pas a pas de {totalDuration} minuts
                 </span>
               </div>
 

@@ -62,8 +62,6 @@ export default function MatchAnnotationsModal({
   players = [],
   onCreateSessionFromMatch
 }: MatchAnnotationsModalProps) {
-  if (!isOpen) return null;
-
   // Active Team state (separated between junior_a and senior)
   const [currentTeam, setCurrentTeam] = useState<TeamType>(selectedTeam || activePlan.team || 'junior_a');
   
@@ -97,10 +95,11 @@ export default function MatchAnnotationsModal({
   const [formPlayerStats, setFormPlayerStats] = useState<PlayerMatchStats[]>([]);
   const [showPlayerStatsInForm, setShowPlayerStatsInForm] = useState<boolean>(true);
 
-  // AI Advice state
+  // AI Advice & confirm delete states
   const [aiAdvice, setAiAdvice] = useState<string | null>(null);
   const [loadingAi, setLoadingAi] = useState<boolean>(false);
   const [copiedAi, setCopiedAi] = useState<boolean>(false);
+  const [confirmDeleteDateIndex, setConfirmDeleteDateIndex] = useState<number | string | null>(null);
 
   // Switch team and notify parent if provided
   const handleTeamChange = (newTeam: TeamType) => {
@@ -487,21 +486,23 @@ export default function MatchAnnotationsModal({
     sessionDrills.push({
       drillId: 'drill-press-break',
       duration: 18,
-      notes: `⚠️ ${turnovers > 0 ? turnovers : 18} pèrdues de pilota vs ${match.opponent || 'rival'}: Treball prioritari d'escapada del base, inversió ràpida de pilota en 2 passades i flaix al mig del camp per trencar el trap.`
+      notes: `⚠️ ${turnovers} pèrdues de pilota vs ${match.opponent || 'rival'}: Treball prioritari d'escapada del base, inversió ràpida de pilota en 2 passades i flaix al mig del camp per trencar el trap.`
     });
 
-    // 3. Tirs Lliures sota fatiga i pressió psicològica (8 min) - Directa resposta al 55% de tirs lliures
+    // 3. Tirs Lliures sota fatiga i pressió psicològica (8 min) - Directa resposta als tirs lliures
     sessionDrills.push({
       drillId: 'virtual-freethrows',
       duration: 8,
-      notes: `⚠️ ${ftTot > 0 ? Math.round(ftPct) : 55}% en Tirs Lliures (${ftMade}/${ftTot > 0 ? ftTot : 20}) al partit: Sèries de 2 tirs lliures amb freqüència cardíaca alta. Objectiu col·lectiu: mínim 75% d'encert d'equip.`
+      notes: ftTot > 0
+        ? `⚠️ ${Math.round(ftPct)}% en Tirs Lliures (${ftMade}/${ftTot}) al partit: Sèries de 2 tirs lliures amb freqüència cardíaca alta. Objectiu col·lectiu: mínim 75% d'encert d'equip.`
+        : `⚠️ Treball de Tirs Lliures sota fatiga al tram final del partit: Sèries de 2 tirs lliures amb freqüència cardíaca alta. Objectiu col·lectiu: mínim 75% d'encert d'equip.`
     });
 
-    // 4. Bloqueig de rebot defensiu / Defensa Shell 4x4 (17 min) - Directa resposta als 14 rebots ofensius concedits
+    // 4. Bloqueig de rebot defensiu / Defensa Shell 4x4 (17 min)
     sessionDrills.push({
       drillId: 'drill-defensa-shell',
       duration: 17,
-      notes: `⚠️ Dèficit en rebot defensiu (${defReb > 0 ? defReb : 22} rebots defensius): Bloqueig de rebot (box out) obligatori a tots els llançaments. Contacte de pit amb l'atacant abans de mirar la pilota.`
+      notes: `⚠️ Dèficit en rebot defensiu (${defReb} rebots defensius): Bloqueig de rebot (box out) obligatori a tots els llançaments. Contacte de pit amb l'atacant abans de mirar la pilota.`
     });
 
     // 5. Transició defensiva i balanç ràpid 3x2 / 2x1 (15 min) - Evitar cistelles fàcils post-pèrdua
@@ -520,13 +521,24 @@ export default function MatchAnnotationsModal({
 
     const totalDur = sessionDrills.reduce((acc, d) => acc + d.duration, 0);
     const newSessionId = `sess-post-match-${Date.now()}`;
-    const oppName = match.opponent || 'CB Manresa Júnior A';
+    const oppName = match.opponent || 'Rival Júnior A';
+
+    const getNextWednesdayIsoDate = () => {
+      const d = new Date();
+      const day = d.getDay();
+      const diff = (3 - day + 7) % 7 || 7;
+      d.setDate(d.getDate() + diff);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const dayNum = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${dayNum}`;
+    };
 
     const newSession: TrainingSession = {
       id: newSessionId,
       name: `⚡ Sessió Específica Post-Partit: ${oppName} (Sortida Pressió, Rebot Defensiu & Tirs Lliures)`,
       dayOfWeek: 'Dimecres',
-      scheduledTime: '2026-10-28T20:00',
+      scheduledTime: `${getNextWednesdayIsoDate()}T20:00`,
       totalDuration: totalDur,
       drills: sessionDrills,
       team: currentTeam
@@ -604,10 +616,14 @@ export default function MatchAnnotationsModal({
 
   // Delete match
   const handleDelete = (dateIndex: number | string) => {
-    if (window.confirm('Segur que vols eliminar aquest partit?')) {
-      onDeleteAnnotation(dateIndex, currentTeam);
-      if (triggerToast) triggerToast('🗑️ Partit eliminat correctament.');
-    }
+    setConfirmDeleteDateIndex(dateIndex);
+  };
+
+  const confirmExecuteDelete = () => {
+    if (confirmDeleteDateIndex === null) return;
+    onDeleteAnnotation(confirmDeleteDateIndex, currentTeam);
+    if (triggerToast) triggerToast('🗑️ Partit eliminat correctament.');
+    setConfirmDeleteDateIndex(null);
   };
 
   // Quick Counter adjustments
@@ -643,6 +659,10 @@ export default function MatchAnnotationsModal({
         })
       });
 
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('Static host fallback');
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Error al connectar');
       setAiAdvice(data.advice);
@@ -668,6 +688,8 @@ export default function MatchAnnotationsModal({
 
   const formFtTot = ftMade + ftMissed;
   const formFtPct = formFtTot > 0 ? Math.round((ftMade / formFtTot) * 100) : 0;
+
+  if (!isOpen) return null;
 
   return (
     <div id="modal-match-annotations" className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/80 backdrop-blur-xs select-none">
@@ -1997,6 +2019,42 @@ export default function MatchAnnotationsModal({
         </div>
 
       </div>
+
+      {/* CONFIRM DELETE MATCH DIALOG */}
+      {confirmDeleteDateIndex !== null && (
+        <div className="fixed inset-0 z-60 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl max-w-sm w-full p-5 space-y-4 text-slate-100">
+            <div className="flex items-center gap-3 text-rose-400">
+              <div className="w-10 h-10 rounded-full bg-rose-500/20 border border-rose-500/30 flex items-center justify-center shrink-0">
+                <Trash2 size={18} />
+              </div>
+              <div>
+                <h3 className="font-black text-sm uppercase tracking-tight text-white">Eliminar partit?</h3>
+                <p className="text-[11px] text-slate-400">S'esborrarà el registre estadístic d'aquest partit</p>
+              </div>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Estàs segur que vols eliminar aquest partit de l'historial de {currentTeam === 'senior' ? 'Sènior' : 'Júnior A'}?
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteDateIndex(null)}
+                className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs rounded-xl transition cursor-pointer"
+              >
+                Cancel·lar
+              </button>
+              <button
+                type="button"
+                onClick={confirmExecuteDelete}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white font-black text-xs uppercase tracking-wider rounded-xl transition cursor-pointer"
+              >
+                Sí, eliminar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

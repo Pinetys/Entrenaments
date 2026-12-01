@@ -12,6 +12,13 @@ import {
 } from 'lucide-react';
 import { BoardState, BoardPin, BoardPath } from '../types';
 
+function createSafeId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function getZigzagPath(points: { x: number; y: number }[]): string {
   if (points.length < 2) return '';
   
@@ -443,7 +450,7 @@ const TacticalBoardInner = function TacticalBoard({ boardState, onChange, readOn
       // Stamp a "Mà a mà" (Hand-off) symbol pin directly at clicked court position
       e.preventDefault();
       const newHandoff: BoardPin = {
-        id: 'handoff_' + crypto.randomUUID(),
+        id: 'handoff_' + createSafeId(),
         label: '🤝',
         x: coords.x,
         y: coords.y,
@@ -473,7 +480,7 @@ const TacticalBoardInner = function TacticalBoard({ boardState, onChange, readOn
       }
 
       const newPath: BoardPath = {
-        id: crypto.randomUUID(),
+        id: createSafeId(),
         points: [coords],
         color,
         type
@@ -912,7 +919,7 @@ const TacticalBoardInner = function TacticalBoard({ boardState, onChange, readOn
                   })) + 1 : 1;
                   const defaultY = boardType === 'half' ? 75 : 60;
                   const newAtt: BoardPin = {
-                    id: 'att_' + crypto.randomUUID(),
+                    id: 'att_' + createSafeId(),
                     label: String(nextLabel),
                     x: 35 + (attackers.length % 5) * 8,
                     y: defaultY + Math.floor(attackers.length / 5) * 5,
@@ -968,7 +975,7 @@ const TacticalBoardInner = function TacticalBoard({ boardState, onChange, readOn
                   })) + 1 : 1;
                   const defaultY = boardType === 'half' ? 65 : 40;
                   const newDef: BoardPin = {
-                    id: 'def_' + crypto.randomUUID(),
+                    id: 'def_' + createSafeId(),
                     label: String(nextLabel),
                     x: 35 + (defenders.length % 5) * 8,
                     y: defaultY + Math.floor(defenders.length / 5) * 5,
@@ -1009,7 +1016,7 @@ const TacticalBoardInner = function TacticalBoard({ boardState, onChange, readOn
                 onClick={() => {
                   const cones = pins.filter(p => p.type === 'cone');
                   const newCone: BoardPin = {
-                    id: 'cone_' + crypto.randomUUID(),
+                    id: 'cone_' + createSafeId(),
                     label: '▲',
                     x: 15 + (cones.length % 6) * 14,
                     y: boardType === 'half' ? 52 + Math.floor(cones.length / 6) * 10 : 25 + Math.floor(cones.length / 6) * 15,
@@ -1059,7 +1066,7 @@ const TacticalBoardInner = function TacticalBoard({ boardState, onChange, readOn
                   const nextLabel = coaches.length === 0 ? 'E' : `E${coaches.length + 1}`;
                   const defaultY = boardType === 'half' ? 70 : 45;
                   const newCoach: BoardPin = {
-                    id: 'coach_' + crypto.randomUUID(),
+                    id: 'coach_' + createSafeId(),
                     label: nextLabel,
                     x: 8 + (coaches.length % 5) * 8,
                     y: defaultY + Math.floor(coaches.length / 5) * 5,
@@ -1101,7 +1108,7 @@ const TacticalBoardInner = function TacticalBoard({ boardState, onChange, readOn
                   const handoffs = pins.filter(p => p.type === 'handoff');
                   const defaultY = boardType === 'half' ? 70 : 45;
                   const newHandoff: BoardPin = {
-                    id: 'handoff_' + crypto.randomUUID(),
+                    id: 'handoff_' + createSafeId(),
                     label: '🤝',
                     x: 48 + (handoffs.length % 5) * 6,
                     y: defaultY + Math.floor(handoffs.length / 5) * 5,
@@ -1144,7 +1151,7 @@ const TacticalBoardInner = function TacticalBoard({ boardState, onChange, readOn
                   const balls = pins.filter(p => p.type === 'ball');
                   const defaultY = boardType === 'half' ? 84 : 75;
                   const newBall: BoardPin = {
-                    id: balls.length === 0 ? 'ball' : 'ball_' + crypto.randomUUID(),
+                    id: balls.length === 0 ? 'ball' : 'ball_' + createSafeId(),
                     label: '🏀',
                     x: 48 + (balls.length % 5) * 4,
                     y: defaultY + Math.floor(balls.length / 5) * 4,

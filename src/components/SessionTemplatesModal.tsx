@@ -69,8 +69,9 @@ export default function SessionTemplatesModal({
   // Drill preview Lightbox modal state
   const [lightboxDrill, setLightboxDrill] = useState<Drill | null>(null);
 
-  // Template deletion confirmation modal state
+  // Template deletion & apply-overwrite confirmation modal states
   const [deleteConfirmTemplate, setDeleteConfirmTemplate] = useState<SessionTemplate | null>(null);
+  const [pendingApply, setPendingApply] = useState<{ tpl: SessionTemplate; targetSessionId: string; targetCount: number } | null>(null);
 
   // Form states for "Save Current Session as Template"
   const [saveName, setSaveName] = useState(activeSession.name || 'Nova Plantilla d\'Entrenament');
@@ -87,8 +88,15 @@ export default function SessionTemplatesModal({
       setSelectedSessionIdToSave(initialId);
       const targetSess = (allSessions && allSessions[initialId]) || (activePlan && (activePlan[initialId as keyof WeeklyPlan] as TrainingSession | undefined)) || activeSession;
       setSaveName(targetSess?.name || activeSession.name || 'Nova Plantilla d\'Entrenament');
+      setPendingApply(null);
     }
   }, [isOpen, initialTab, activeSession]);
+
+  const executeApplyTemplate = (tpl: SessionTemplate, targetSessionId: string) => {
+    onApplyTemplateToSession(tpl, targetSessionId);
+    if (triggerToast) triggerToast(`📥 Plantilla "${tpl.name}" carregada correctament`);
+    onClose();
+  };
 
   // Helper to handle applying template with confirmation if session is not empty
   const handleConfirmAndApplyTemplate = (tpl: SessionTemplate, targetSessionId: string) => {
@@ -96,14 +104,11 @@ export default function SessionTemplatesModal({
     const targetCount = targetSessionObj?.drills?.length || 0;
     
     if (targetCount > 0) {
-      if (!window.confirm(`Estàs segur que vols aplicar la plantilla "${tpl.name}"? Això sobreescriurà els ${targetCount} exercicis actuals de la sessió.`)) {
-        return;
-      }
+      setPendingApply({ tpl, targetSessionId, targetCount });
+      return;
     }
     
-    onApplyTemplateToSession(tpl, targetSessionId);
-    if (triggerToast) triggerToast(`📥 Plantilla "${tpl.name}" carregada correctament`);
-    onClose();
+    executeApplyTemplate(tpl, targetSessionId);
   };
 
   // Form states for "Create Template From Scratch"
@@ -123,17 +128,34 @@ export default function SessionTemplatesModal({
     return matchesCategory && matchesSearch;
   });
 
-  // Calculate session list names for target assignment dropdown
-  const sessionList = [
-    { id: 'dia1', num: 1, name: activePlan.dia1?.name || 'Sessió 1' },
-    { id: 'dia2', num: 2, name: activePlan.dia2?.name || 'Sessió 2' },
-    { id: 'dia3', num: 3, name: activePlan.dia3?.name || 'Sessió 3' },
-    { id: 'dia4', num: 4, name: activePlan.dia4?.name || 'Sessió 4' },
-    { id: 'dia5', num: 5, name: activePlan.dia5?.name || 'Sessió 5' },
-    { id: 'dia6', num: 6, name: activePlan.dia6?.name || 'Sessió 6' },
-    { id: 'dia7', num: 7, name: activePlan.dia7?.name || 'Sessió 7' },
-    { id: 'dia8', num: 8, name: activePlan.dia8?.name || 'Sessió 8' }
-  ];
+  // Dynamically build sorted session list across allSessions and activePlan
+  const mergedSessionMap: Record<string, TrainingSession> = { ...(activePlan?.sessions || {}), ...(allSessions || {}) };
+  if (activePlan) {
+    Object.entries(activePlan).forEach(([k, v]) => {
+      if ((k.startsWith('dia') || k.startsWith('sess-')) && v && typeof v === 'object' && !mergedSessionMap[k]) {
+        mergedSessionMap[k] = v as TrainingSession;
+      }
+    });
+  }
+  const sessionList = Object.entries(mergedSessionMap)
+    .filter(([, sess]) => Boolean(sess && typeof sess === 'object'))
+    .sort(([idA], [idB]) => {
+      const numA = /^dia(\d+)$/i.test(idA) ? parseInt(idA.replace(/^dia/i, ''), 10) : 9999;
+      const numB = /^dia(\d+)$/i.test(idB) ? parseInt(idB.replace(/^dia/i, ''), 10) : 9999;
+      if (numA !== numB) return numA - numB;
+      return idA.localeCompare(idB);
+    })
+    .map(([id, sess]) => {
+      const isDia = /^dia(\d+)$/i.test(id);
+      const badge = isDia ? `S${id.replace(/^dia/i, '')}` : (id.startsWith('sess-post-match') ? 'POST' : 'EXT');
+      const fullLabel = isDia ? `Sessió ${id.replace(/^dia/i, '')}` : (id.startsWith('sess-post-match') ? 'Post-Partit' : 'Sessió Extra');
+      return {
+        id,
+        badge,
+        fullLabel,
+        name: sess?.name || fullLabel
+      };
+    });
 
   // Calculate selected target session to save
   const targetSessionToSave = (allSessions && allSessions[selectedSessionIdToSave]) 
@@ -556,7 +578,7 @@ export default function SessionTemplatesModal({
                                       >
                                         <div className="min-w-0">
                                           <p className="font-bold text-slate-800 text-xs truncate">
-                                            S{s.num}: {sessionObj?.name ? sessionObj.name : `Sessió ${s.num}`}
+                                            {s.badge}: {sessionObj?.name ? sessionObj.name : s.fullLabel}
                                           </p>
                                           <p className="text-[9.5px] font-mono text-slate-400">
                                             {drillsCount > 0 ? `${drillsCount} ex. actuals` : 'Sessió buida'}
@@ -617,7 +639,7 @@ export default function SessionTemplatesModal({
                       const isActive = s.id === activeSession.id;
                       return (
                         <option key={s.id} value={s.id}>
-                          {isActive ? '⭐ [SESSIÓ ACTIVA] ' : ''}Sessió {s.num}: {sessObj?.name || s.name} ({count} exercicis)
+                          {isActive ? '⭐ [SESSIÓ ACTIVA] ' : ''}{s.fullLabel}: {sessObj?.name || s.name} ({count} exercicis)
                         </option>
                       );
                     })}
@@ -1078,6 +1100,47 @@ export default function SessionTemplatesModal({
                 className="px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white font-extrabold text-xs rounded-md transition cursor-pointer shadow-xs flex items-center gap-1"
               >
                 <Trash2 size={13} /> Sí, Eliminar Plantilla
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* CONFIRM APPLY TEMPLATE OVERWRITE DIALOG */}
+      {pendingApply && (
+        <div className="fixed inset-0 z-70 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl max-w-md w-full p-5 space-y-4 text-slate-900">
+            <div className="flex items-center gap-3 text-orange-600">
+              <div className="w-10 h-10 rounded-full bg-orange-100 flex items-center justify-center shrink-0">
+                <Zap size={20} />
+              </div>
+              <div>
+                <h3 className="font-extrabold text-base tracking-tight text-slate-900">Sobreescriure la sessió?</h3>
+                <p className="text-xs text-slate-500 font-medium">Aquesta sessió ja conté exercicis planificats</p>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-700 leading-relaxed font-medium">
+              Estàs segur que vols aplicar la plantilla <strong className="text-slate-900">"{pendingApply.tpl.name}"</strong>? Això sobreescriurà els <strong>{pendingApply.targetCount}</strong> exercicis actuals de la sessió.
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setPendingApply(null)}
+                className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-xs rounded-md transition cursor-pointer"
+              >
+                Cancel·lar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const item = pendingApply;
+                  setPendingApply(null);
+                  executeApplyTemplate(item.tpl, item.targetSessionId);
+                }}
+                className="px-3.5 py-1.5 bg-orange-600 hover:bg-orange-700 text-white font-extrabold text-xs rounded-md transition cursor-pointer shadow-xs flex items-center gap-1"
+              >
+                <Check size={13} /> Sí, aplicar plantilla
               </button>
             </div>
           </div>
